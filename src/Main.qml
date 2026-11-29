@@ -594,6 +594,15 @@ ApplicationWindow {
                         onClicked: exportDialog.open()
                     }
 
+                    Button {
+                        text: qsTr("Manual")
+                        flat: true
+                        Material.roundedScale: theme.radius
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Open ParloCue User Manual (PDF)")
+                        onClicked: userManualDialog.open()
+                    }
+
                     CompactBtn {
                         text: win.themeModeIcon()
                         Layout.preferredWidth: 32
@@ -1911,6 +1920,7 @@ ApplicationWindow {
     VoicePickerDialog { id: voicePicker }
     ExportDialog { id: exportDialog }
     PronunciationDialog { id: pronunciationDialog }
+    UserManualDialog { id: userManualDialog }
     ShortcutOverlay { id: helpOverlay }
 
     Dialog {

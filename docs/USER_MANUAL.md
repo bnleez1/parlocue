@@ -71,6 +71,7 @@ ParloCue uses a **resizable two-pane studio layout** that adapts to your desktop
 - **Pronunciations**: Open the **Pronunciation Dictionary** dialog (shows the active rule count when rules are configured).
 - **Play Full / Stop**: Synthesize any uncached lines and play the full stitched script.
 - **Export MP3…**: Open the audio, subtitle, and chapter export dialog (`Ctrl+E`).
+- **Manual**: Open the bundled **ParloCue™ User Manual** right inside the app as an interactive popup PDF (with page navigation, zoom, fit-to-width, and an **Open External** button).
 - **Theme Mode Toggle (`◐` / `☀` / `☾`)**: Click to cycle between **Auto (Follow Omarchy)**, **Light (Warm Latte)**, and **Dark** themes. Your choice persists across launches.
 - **`?`**: Open the in-app keyboard shortcuts overlay.
 

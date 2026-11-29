@@ -5,7 +5,10 @@
         <file alias="VoicePickerDialog.qml">VoicePickerDialog.qml</file>
         <file alias="ExportDialog.qml">ExportDialog.qml</file>
         <file alias="PronunciationDialog.qml">PronunciationDialog.qml</file>
+        <file alias="UserManualDialog.qml">UserManualDialog.qml</file>
+        <file alias="PdfViewerPane.qml">PdfViewerPane.qml</file>
         <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
+        <file alias="docs/ParloCue_User_Manual.pdf">../docs/ParloCue_User_Manual.pdf</file>
         <file alias="tts_bridge.py">tts_bridge.py</file>
         <file alias="skill/SKILL.md">skill/SKILL.md</file>
         <file alias="i18n/en.json">i18n/en.json</file>

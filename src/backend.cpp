@@ -4,6 +4,7 @@
 #include <QAudioOutput>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -546,6 +547,40 @@ void Backend::ensureBridgeExtracted() {
             out.commit();
         }
     }
+}
+
+QUrl Backend::manualPdfUrl() {
+    const QString destPath = m_cacheDir + "/ParloCue_User_Manual.pdf";
+    QFile res(":/docs/ParloCue_User_Manual.pdf");
+    if (res.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = res.readAll();
+        bool needsWrite = !QFileInfo::exists(destPath) || QFileInfo(destPath).size() != bytes.size();
+        if (!needsWrite) {
+            QFile existing(destPath);
+            if (!existing.open(QIODevice::ReadOnly) || existing.readAll() != bytes)
+                needsWrite = true;
+        }
+        if (needsWrite) {
+            QSaveFile out(destPath);
+            if (out.open(QIODevice::WriteOnly)) {
+                out.write(bytes);
+                out.commit();
+            }
+        }
+    }
+    return QFileInfo::exists(destPath) ? QUrl::fromLocalFile(destPath) : QUrl();
+}
+
+bool Backend::openManualExternally() {
+    const QUrl url = manualPdfUrl();
+    if (!url.isValid()) {
+        setBanner(tr("User manual PDF is unavailable."), true);
+        return false;
+    }
+    const bool ok = QDesktopServices::openUrl(url);
+    if (!ok)
+        setBanner(tr("Could not launch external PDF viewer."), true);
+    return ok;
 }
 
 QString Backend::resolveTtsPython() const {
