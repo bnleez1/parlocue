@@ -10,12 +10,12 @@ Built using Vibe Code on Omarchy OS.
 
 ## Features
 
-- **Neural Voices Across Dialects**: Browse, filter, favorite, and audition English and multilingual neural voices (`Jenny`, `Guy`, `Aria`, `Davis`, `Sonia`, `Ryan`, etc.) across 14+ English locales and accents.
-- **Lectures & Multi-Speaker Dialogues**: Paste raw scripts (`Narrator:`, `Student:`, `Advisor:`, `[pause 1.5s]`) or write line-by-line with automatic speaker voice assignment and one-click dialect randomization across English accents.
-- **Voice, Speed, Pitch & Pauses**: Adjust rate (`-50%` to `+100%`), pitch (`-50Hz` to `+50Hz`), and pause duration per speaker or per line.
-- **Instant Caching & Preview**: Preview individual lines or the full stitched script with live line highlighting.
-- **Export for Direct Use or Kdenlive**: Export a single combined `.mp3` with exact pauses (plus optional `-14 LUFS` loudness normalization) and/or numbered per-line `.mp3` clips (`001_Narrator.mp3`, `002_Student.mp3`, …).
-- **Save & Reopen Projects**: Save script projects as `.parlocue` files (with backward-compatible support for opening legacy `.recite` files) or import `.txt` scripts.
+- **Neural Voices Across Dialects & Automatic Voice Pool**: Browse, filter, favorite, and audition 47+ English and 300+ multilingual neural voices across 14+ English locales. Every project automatically includes **10 additional randomized voices** (`N + 10`) in a bounded scrollable right-hand panel with one-click **`▶` audition** and **`←` assign**.
+- **Lectures, Dialogues & Word/PDF/Drag-and-Drop Import**: Paste scripts (`Narrator:`, `Student:`, `[pause 1.5s]`), import `.docx` / `.doc` / `.pdf` documents, or drag-and-drop files directly onto the window, with gender-aware voice randomization.
+- **Voice, Speed, Pitch, Pauses & Pronunciation Dictionary**: Adjust rate (`-50%` to `+100%` plus `-15% / 0% / +15%` presets), pitch (`-50Hz` to `+50Hz`), per-line pause presets (`0.6s / 1.5s / 3s / 5s`), batch speaker reassignment, and global + per-project pronunciation overrides (e.g., `TOEFL → toh-full`).
+- **Resizable Studio Workspace & Follow-Omarchy Theme**: Drag the split divider to resize the timeline and voice studio, switch between **Auto (Follow Omarchy)**, **Light**, and **Dark** themes, search with `Ctrl+F`, and monitor live estimated runtime (`~M:SS`).
+- **Instant Caching, Play From Here & Flexible Exports**: Preview a single line (`Ctrl+Enter`), from any line to the end (`Shift+Space`), or the full script (`Space`). Export a combined `.mp3` (with optional `-14 LUFS` normalization, synchronized **`.srt` subtitles**, and **`_chapters.txt` timestamps**), **one `.mp3` per speaker/section**, and/or numbered per-line clips for Kdenlive.
+- **Save, Recent Projects & Headless CLI**: Save `.parlocue` projects (with legacy `.recite` compatibility), jump back via **Recent (`▾`)**, or automate exports from scripts and AI agent skills via the `parlocue` CLI.
 
 ---
 
@@ -71,14 +71,20 @@ See the full **[User Manual](docs/USER_MANUAL.md)** for a step-by-step guide to 
 | Shortcut | Action |
 | --- | --- |
 | `Space` / `Ctrl+Space` | Play or stop full script preview |
+| `Shift+Space` | Play from selected line to end |
 | `Ctrl+Enter` | Play selected line |
 | `Ctrl+I` | Paste or import a script |
 | `Ctrl+L` | Add a new line after selection |
+| `Ctrl+D` | Duplicate selected line |
+| `Alt+S` | Cycle speaker for selected line |
+| `Ctrl+Shift+↑` / `↓` | Move selected line up or down |
+| `Ctrl+F` | Find text in script |
 | `Ctrl+N` | New project |
 | `Ctrl+O` | Open `.parlocue`, `.recite`, or `.txt` script |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
-| `Ctrl+E` | Export combined `.mp3` or individual clips |
+| `Ctrl+E` | Export MP3s, clips, subtitles, or chapters |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
+| `Esc` | Close Find bar, cancel work, or stop playback |
 | `?` / `F1` | Show keyboard shortcuts |
 | `Q` / `Ctrl+Q` | Quit |
 
@@ -86,8 +92,8 @@ See the full **[User Manual](docs/USER_MANUAL.md)** for a step-by-step guide to 
 
 ```sh
 parlocue check [script.parlocue] --json
-parlocue voices --locale en-US --json
-parlocue export lesson.parlocue --output lesson.mp3 --clips-dir ./clips --json
+parlocue voices --locale en --json
+parlocue export lesson.parlocue --output lesson.mp3 --by-speaker-dir ./sections --srt lesson.srt --chapters chapters.txt --json
 parlocue skill install
 ```
 
