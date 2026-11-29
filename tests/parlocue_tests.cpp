@@ -649,6 +649,23 @@ private slots:
         QVERIFY(chText.contains("Lecture 2: Coral Reefs"));
     }
 
+    void bundledManualPdfExtractsValidPdf()
+    {
+        QTemporaryDir cacheDir;
+        FakeFilePicker picker;
+        Backend backend(&picker, cacheDir.path(), "/nonexistent/python");
+
+        const QUrl url = backend.manualPdfUrl();
+        QVERIFY(url.isValid());
+        QVERIFY(url.isLocalFile());
+
+        QFile pdf(url.toLocalFile());
+        QVERIFY(pdf.exists());
+        QVERIFY(pdf.size() > 10000);
+        QVERIFY(pdf.open(QIODevice::ReadOnly));
+        QCOMPARE(pdf.read(5), QByteArray("%PDF-"));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

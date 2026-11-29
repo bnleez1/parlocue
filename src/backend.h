@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
@@ -394,6 +395,10 @@ public:
     // TTS environment
     Q_INVOKABLE void checkEnvironment();
     Q_INVOKABLE void installTts();
+
+    // Bundled User Manual PDF
+    Q_INVOKABLE QUrl manualPdfUrl();
+    Q_INVOKABLE bool openManualExternally();
 
     // Pure helpers used by CLI and unit tests
     static constexpr int kExtraRandomizedSpeakers = 10;
