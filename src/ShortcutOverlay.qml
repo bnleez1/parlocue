@@ -21,14 +21,19 @@ Popup {
 
     readonly property var shortcuts: [
         { keys: "Space / Ctrl+Space", desc: qsTr("Play or stop full script preview") },
+        { keys: "Shift+Space", desc: qsTr("Play from selected line to end") },
         { keys: "Ctrl+Enter", desc: qsTr("Play selected line") },
         { keys: "Ctrl+I", desc: qsTr("Paste or import a script") },
         { keys: "Ctrl+L", desc: qsTr("Add a new line after selection") },
+        { keys: "Ctrl+D", desc: qsTr("Duplicate selected line") },
+        { keys: "Alt+S", desc: qsTr("Cycle speaker for selected line") },
+        { keys: "Ctrl+Shift+↑ / ↓", desc: qsTr("Move selected line up or down") },
+        { keys: "Ctrl+F", desc: qsTr("Find text in script") },
         { keys: "Ctrl+O", desc: qsTr("Open project (.parlocue, .recite, or .txt)") },
         { keys: "Ctrl+S / Ctrl+Shift+S", desc: qsTr("Save / Save As") },
-        { keys: "Ctrl+E", desc: qsTr("Export combined MP3 or clips") },
+        { keys: "Ctrl+E", desc: qsTr("Export combined MP3, clips, or subtitles") },
         { keys: "Ctrl+Z / Ctrl+Shift+Z", desc: qsTr("Undo / Redo") },
-        { keys: "Esc", desc: qsTr("Cancel active audio generation or close dialog") },
+        { keys: "Esc", desc: qsTr("Cancel active audio generation or close bar") },
         { keys: "? / F1", desc: qsTr("Show or hide keyboard shortcuts") },
         { keys: "Q / Ctrl+Q", desc: qsTr("Quit ParloCue") }
     ]

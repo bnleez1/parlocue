@@ -50,7 +50,7 @@ private slots:
 
         backend.importScriptText(script, true, {}, true);
         QCOMPARE(backend.lineCount(), 4);
-        QCOMPARE(backend.speakerModel()->rowCount(), 4);
+        QCOMPARE(backend.speakerModel()->rowCount(), 4 + Backend::kExtraRandomizedSpeakers);
         QCOMPARE(backend.lineModel()->items().at(0).pauseMs, 1500);
         QCOMPARE(backend.lineModel()->items().at(1).text, QString("Hi! Do you have a minute?"));
     }
@@ -68,7 +68,7 @@ private slots:
 
         backend.importScriptText(lecture, false, {}, true);
         QCOMPARE(backend.lineCount(), 2);
-        QCOMPARE(backend.speakerModel()->rowCount(), 1);
+        QCOMPARE(backend.speakerModel()->rowCount(), 1 + Backend::kExtraRandomizedSpeakers);
         QVERIFY(backend.wordCount() >= 20);
     }
 
@@ -85,17 +85,22 @@ private slots:
             "Guest: Hello from the third speaker.\n";
 
         backend.importScriptText(script, true, {}, true, true);
-        QCOMPARE(backend.speakerModel()->rowCount(), 4);
+        QCOMPARE(backend.speakerModel()->rowCount(), 4 + Backend::kExtraRandomizedSpeakers);
 
         QSet<QString> initialVoices;
         QSet<QString> initialLocales;
         const auto &speakers = backend.speakerModel()->items();
+        int scriptSpeakers = 0;
         for (const auto &sp : speakers) {
             QVERIFY(sp.voice.startsWith("en-"));
-            initialVoices.insert(sp.voice);
-            initialLocales.insert(sp.voice.section('-', 0, 1));
+            if (!sp.isAutoPool) {
+                ++scriptSpeakers;
+                initialVoices.insert(sp.voice);
+                initialLocales.insert(sp.voice.section('-', 0, 1));
+            }
         }
-        // 4 speakers should get 4 distinct voices across all 4 built-in English locales.
+        // 4 script speakers should get 4 distinct voices across all 4 built-in English locales.
+        QCOMPARE(scriptSpeakers, 4);
         QCOMPARE(initialVoices.size(), 4);
         QCOMPARE(initialLocales.size(), 4);
 
@@ -118,7 +123,7 @@ private slots:
         QSet<QString> rerolledVoices;
         for (const auto &sp : after)
             rerolledVoices.insert(sp.voice);
-        QCOMPARE(rerolledVoices.size(), 4);
+        QCOMPARE(rerolledVoices.size(), 4 + Backend::kExtraRandomizedSpeakers);
         QVERIFY(after.first().voice != firstBefore);
 
         backend.undo();
@@ -255,9 +260,19 @@ private slots:
               "accent = \"#f38d70\"\n"
               "background = \"#2c2525\"\n");
 
-        Theme theme(dir.path());
+        const QString modeFile = dir.filePath("theme_mode");
+        Theme theme(dir.path(), nullptr, {}, modeFile);
         QCOMPARE(theme.accent(), QString("#f38d70"));
         QCOMPARE(theme.accentForeground(), QString("black"));
+        // Default "auto" follows Omarchy's mode = "dark".
+        QCOMPARE(theme.themeMode(), QString("auto"));
+        QCOMPARE(theme.isDark(), true);
+        QCOMPARE(theme.bgMid(), QColor("#2c2525"));
+        QCOMPARE(theme.textPrimary(), QColor("#F5EFEA"));
+
+        // Cycling to "light" switches to warm latte palette and persists.
+        theme.cycleThemeMode();
+        QCOMPARE(theme.themeMode(), QString("light"));
         QCOMPARE(theme.isDark(), false);
         QCOMPARE(theme.bgTop(), QColor("#F5EFEA"));
         QCOMPARE(theme.bgMid(), QColor("#E8DFDA"));
@@ -267,6 +282,18 @@ private slots:
         // Bright peach accent is darkened on light surfaces for button & text contrast.
         QVERIFY(theme.accentControl().lightnessF() < QColor("#f38d70").lightnessF());
         QVERIFY(theme.accentText().lightnessF() < QColor("#f38d70").lightnessF());
+
+        // Reloading Theme reads the persisted modeFile.
+        Theme reloaded(dir.path(), nullptr, {}, modeFile);
+        QCOMPARE(reloaded.themeMode(), QString("light"));
+        QCOMPARE(reloaded.isDark(), false);
+
+        // Cycling to "dark" forces dark mode, then back to "auto".
+        reloaded.cycleThemeMode();
+        QCOMPARE(reloaded.themeMode(), QString("dark"));
+        QCOMPARE(reloaded.isDark(), true);
+        reloaded.cycleThemeMode();
+        QCOMPARE(reloaded.themeMode(), QString("auto"));
     }
 
     void themeFollowsHyprlandRounding()
@@ -391,7 +418,7 @@ private slots:
             "Mia: Apple juice!\n";
 
         backend.importScriptText(script, true, {}, true, true);
-        QCOMPARE(backend.speakerModel()->rowCount(), 7);
+        QCOMPARE(backend.speakerModel()->rowCount(), 6 + Backend::kExtraRandomizedSpeakers);
 
         auto genderFor = [&](const QString &shortName) -> QString {
             for (const auto &v : backend.voiceModel()->allVoices()) {
@@ -408,6 +435,218 @@ private slots:
             if (sp.name == "Waitress" || sp.name == "Chloe" || sp.name == "Mia")
                 QCOMPARE(g, QString("Female"));
         }
+    }
+
+    void extraRandomizedSpeakersOnOpenLoadAndAssign()
+    {
+        QTemporaryDir cacheDir;
+        QTemporaryDir projectDir;
+        FakeFilePicker picker;
+        Backend backend(&picker, cacheDir.path(), "/nonexistent/python");
+
+        // Fresh project starts with 1 main-column speaker (Narrator) + 10 randomized extras.
+        QCOMPARE(backend.dirty(), false);
+        QCOMPARE(backend.speakerModel()->rowCount(), 1 + Backend::kExtraRandomizedSpeakers);
+
+        QSet<QString> firstExtraNames;
+        QSet<QString> allInitialVoices;
+        for (int i = 0; i < backend.speakerModel()->items().size(); ++i) {
+            const auto &sp = backend.speakerModel()->items().at(i);
+            QVERIFY(sp.voice.startsWith("en-"));
+            allInitialVoices.insert(sp.voice);
+            if (i == 0) {
+                QCOMPARE(sp.isAutoPool, false);
+            } else {
+                QCOMPARE(sp.isAutoPool, true);
+                firstExtraNames.insert(sp.name);
+            }
+        }
+        QCOMPARE(firstExtraNames.size(), Backend::kExtraRandomizedSpeakers);
+        QCOMPARE(allInitialVoices.size(), 1 + Backend::kExtraRandomizedSpeakers);
+
+        // Re-opening/creating a fresh project generates a different randomized set of names.
+        bool sawDifferentSet = false;
+        for (int attempt = 0; attempt < 8 && !sawDifferentSet; ++attempt) {
+            backend.newProject();
+            QSet<QString> nextExtraNames;
+            for (const auto &sp : backend.speakerModel()->items()) {
+                if (sp.isAutoPool)
+                    nextExtraNames.insert(sp.name);
+            }
+            if (nextExtraNames != firstExtraNames)
+                sawDifferentSet = true;
+        }
+        QVERIFY(sawDifferentSet);
+
+        // Assigning one of the extra speakers to a new line promotes it and keeps +10 extras.
+        backend.addLine(0, {}, "Second line.");
+        const QString chosenExtraId = backend.speakerModel()->items().at(1).id;
+        backend.setLineSpeaker(1, chosenExtraId);
+        QCOMPARE(backend.speakerModel()->rowCount(), 2 + Backend::kExtraRandomizedSpeakers);
+        QCOMPARE(backend.speakerModel()->items().at(1).isAutoPool, false);
+
+        // Loading a .parlocue file with 5 active speakers and 0 extras adds 10 extras (total 15).
+        const QString fiveSpeakerPath = projectDir.filePath("five_lectures.parlocue");
+        const QByteArray fiveSpeakerJson = R"({
+            "version": 1,
+            "title": "Five Lectures",
+            "defaultPauseMs": 600,
+            "speakers": [
+                {"id": "s1", "name": "Lecture 1", "voice": "en-US-JennyNeural", "rate": 0, "pitch": 0, "defaultPauseMs": 600, "color": "#4ECDC4"},
+                {"id": "s2", "name": "Lecture 2", "voice": "en-GB-RyanNeural", "rate": 0, "pitch": 0, "defaultPauseMs": 600, "color": "#FFD60A"},
+                {"id": "s3", "name": "Lecture 3", "voice": "en-AU-NatashaNeural", "rate": 0, "pitch": 0, "defaultPauseMs": 600, "color": "#FF6B6B"},
+                {"id": "s4", "name": "Lecture 4", "voice": "en-CA-LiamNeural", "rate": 0, "pitch": 0, "defaultPauseMs": 600, "color": "#A78BFA"},
+                {"id": "s5", "name": "Lecture 5", "voice": "en-US-GuyNeural", "rate": 0, "pitch": 0, "defaultPauseMs": 600, "color": "#34D399"}
+            ],
+            "lines": [
+                {"id": "l1", "speakerId": "s1", "text": "Lecture 1", "pauseMs": 5000},
+                {"id": "l2", "speakerId": "s2", "text": "Lecture 2", "pauseMs": 5000},
+                {"id": "l3", "speakerId": "s3", "text": "Lecture 3", "pauseMs": 5000},
+                {"id": "l4", "speakerId": "s4", "text": "Lecture 4", "pauseMs": 5000},
+                {"id": "l5", "speakerId": "s5", "text": "Lecture 5", "pauseMs": 5000}
+            ]
+        })";
+        write(fiveSpeakerPath, fiveSpeakerJson);
+
+        QVERIFY(backend.loadFromFile(fiveSpeakerPath));
+        QCOMPARE(backend.dirty(), false);
+        QCOMPARE(backend.speakerModel()->rowCount(), 5 + Backend::kExtraRandomizedSpeakers);
+
+        // Saving and reloading keeps total at 5 + 10 (does not accumulate to 5 + 20).
+        const QString savedPath = projectDir.filePath("saved_lectures.parlocue");
+        QVERIFY(backend.saveToFile(savedPath));
+        Backend reloaded(&picker, cacheDir.path(), "/nonexistent/python");
+        QVERIFY(reloaded.loadFromFile(savedPath));
+        QCOMPARE(reloaded.dirty(), false);
+        QCOMPARE(reloaded.speakerModel()->rowCount(), 5 + Backend::kExtraRandomizedSpeakers);
+    }
+
+    void pronunciationsRecentFilesDurationAndReassign()
+    {
+        QTemporaryDir cacheDir;
+        QTemporaryDir projectDir;
+        FakeFilePicker picker;
+        Backend backend(&picker, cacheDir.path(), "/nonexistent/python");
+
+        backend.importScriptText(
+            "Narrator: Today we study TOEFL and SQL systems in class.\n"
+            "[pause 3s]\n"
+            "Narrator: Notice how TOEFL listening works.\n"
+            "Student: Thank you for explaining SQL!\n",
+            true, {}, true);
+
+        // Estimated duration accounts for spoken words + pauses + speaker rate.
+        const qint64 baseDur = backend.estimatedDurationMs();
+        QVERIFY(baseDur > 5000);
+        backend.setSpeakerRate(0, 50);
+        QVERIFY(backend.estimatedDurationMs() < baseDur);
+
+        // Global + per-project pronunciation rules (project overrides global; whole-word respected).
+        backend.addPronunciationRule(false, "TOEFL", "toh-full", true);
+        backend.addPronunciationRule(false, "SQL", "sequel", true);
+        backend.addPronunciationRule(true, "TOEFL", "toe-full", true);
+
+        const QString spoken = backend.effectiveSpokenText("TOEFL and SQL and TOEFLing");
+        QCOMPARE(spoken, QString("toe-full and sequel and TOEFLing"));
+
+        // Cache key reflects pronunciation change while editor text stays untouched.
+        const QString pathWithRules = backend.clipPathForLine(backend.lineModel()->items().at(0));
+        backend.removePronunciationRule(true, 0);
+        const QString pathAfterRemove = backend.clipPathForLine(backend.lineModel()->items().at(0));
+        QVERIFY(pathWithRules != pathAfterRemove);
+        QVERIFY(backend.lineModel()->items().at(0).text.contains("TOEFL"));
+
+        // Project pronunciations persist inside .parlocue and recentProjects records saved files.
+        backend.addPronunciationRule(true, "SQL", "ess-cue-ell", true);
+        const QString projPath = projectDir.filePath("pron_test.parlocue");
+        QVERIFY(backend.saveToFile(projPath));
+        QCOMPARE(backend.recentProjects().size(), 1);
+
+        Backend reloaded(&picker, cacheDir.path(), "/nonexistent/python");
+        QCOMPARE(reloaded.recentProjects().size(), 1);
+        QCOMPARE(reloaded.globalPronunciations().size(), 2);
+        QVERIFY(reloaded.loadFromFile(projPath));
+        QCOMPARE(reloaded.projectPronunciations().size(), 1);
+        QCOMPARE(reloaded.effectiveSpokenText("SQL TOEFL"), QString("ess-cue-ell toh-full"));
+
+        // Batch reassign all lines of Narrator -> one of the randomized pool speakers, with undo.
+        const QString narratorId = reloaded.speakerModel()->items().at(0).id;
+        const QString targetPoolId = reloaded.speakerModel()->items().at(2).id;
+        reloaded.reassignSpeakerLines(narratorId, targetPoolId);
+        QCOMPARE(reloaded.lineModel()->items().at(0).speakerId, targetPoolId);
+        QCOMPARE(reloaded.lineModel()->items().at(1).speakerId, targetPoolId);
+        reloaded.undo();
+        QCOMPARE(reloaded.lineModel()->items().at(0).speakerId, narratorId);
+
+        // openDroppedFile loads a dropped .parlocue via file:// URL.
+        Backend dropTarget(&picker, cacheDir.path(), "/nonexistent/python");
+        dropTarget.openDroppedFile(QUrl::fromLocalFile(projPath).toString());
+        QCOMPARE(dropTarget.lineCount(), 3);
+        dropTarget.clearRecentProjects();
+        QCOMPARE(dropTarget.recentProjects().size(), 0);
+    }
+
+    void exportBySpeakerAndSubtitlesWithFakeTts()
+    {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg not installed");
+
+        QTemporaryDir tmp;
+        const QString fakePython = tmp.filePath("fake_tts.sh");
+        const QByteArray script =
+            "#!/bin/sh\n"
+            "cmd=\"$2\"\n"
+            "if [ \"$cmd\" = \"check\" ]; then\n"
+            "  echo '{\"ok\":true,\"version\":\"test\"}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ \"$cmd\" = \"synthesize\" ]; then\n"
+            "  out=\"\"\n"
+            "  while [ $# -gt 0 ]; do\n"
+            "    if [ \"$1\" = \"--out\" ]; then out=\"$2\"; fi\n"
+            "    shift\n"
+            "  done\n"
+            "  ffmpeg -loglevel error -f lavfi -i \"sine=frequency=440:duration=0.4\" -c:a libmp3lame -y \"$out\"\n"
+            "  exit $?\n"
+            "fi\n"
+            "exit 1\n";
+        write(fakePython, script);
+        QVERIFY(QFile::setPermissions(fakePython, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        FakeFilePicker picker;
+        Backend backend(&picker, tmp.filePath("cache"), fakePython);
+        backend.importScriptText(
+            "Lecture1: Lecture 1: Glaciers\n"
+            "[pause 5s]\n"
+            "Lecture1: Glaciers carve U-shaped valleys.\n"
+            "Lecture2: Lecture 2: Coral Reefs\n"
+            "[pause 5s]\n"
+            "Lecture2: Coral polyps build limestone skeletons.\n",
+            true, {}, true);
+
+        const QString sectionsDir = tmp.filePath("by_speaker");
+        QString err;
+        QVERIFY2(backend.exportBySpeakerSync(sectionsDir, 192, false, &err), qPrintable(err));
+        QVERIFY(QFileInfo::exists(sectionsDir + "/01_Lecture1.mp3"));
+        QVERIFY(QFileInfo::exists(sectionsDir + "/02_Lecture2.mp3"));
+
+        const QString srtPath = tmp.filePath("lesson.srt");
+        const QString chPath = tmp.filePath("lesson_chapters.txt");
+        QVERIFY2(backend.exportSubtitlesSync(srtPath, chPath, &err), qPrintable(err));
+
+        QFile srtFile(srtPath);
+        QVERIFY(srtFile.open(QIODevice::ReadOnly));
+        const QString srtText = QString::fromUtf8(srtFile.readAll());
+        QVERIFY(srtText.contains("00:00:00,000 --> "));
+        QVERIFY(srtText.contains("Lecture 1: Glaciers"));
+        QVERIFY(srtText.contains("Coral polyps build limestone skeletons."));
+
+        QFile chFile(chPath);
+        QVERIFY(chFile.open(QIODevice::ReadOnly));
+        const QString chText = QString::fromUtf8(chFile.readAll());
+        QVERIFY(chText.contains("0:00 Lecture 1: Glaciers"));
+        QVERIFY(chText.contains("Lecture 2: Coral Reefs"));
     }
 
 private:

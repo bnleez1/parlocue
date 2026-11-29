@@ -36,7 +36,8 @@ void printUsage() {
         "  parlocue [open] [file.parlocue|file.recite|script.txt]  Open the desktop app\n"
         "  parlocue check [file] [--json]                          Verify edge-tts, ffmpeg, and optional script\n"
         "  parlocue voices [--locale PREFIX] [--json]              List available neural voices\n"
-        "  parlocue export <file> [--output out.mp3] [--clips-dir dir] [--bitrate 192] [--normalize] [--json]\n"
+        "  parlocue export <file> [--output out.mp3] [--clips-dir dir] [--by-speaker-dir dir]\n"
+        "                         [--srt out.srt] [--chapters out.txt] [--bitrate 192] [--normalize] [--json]\n"
         "  parlocue skill install                                  Install the parlocue agent skill\n"
         "  parlocue --help                                         Show this help\n");
 }
@@ -180,6 +181,9 @@ int runCli(int argc, char *argv[]) {
         QString fileArg;
         QString outMp3;
         QString clipsDir;
+        QString bySpeakerDir;
+        QString srtPath;
+        QString chaptersPath;
         int bitrate = 192;
         bool normalize = false;
 
@@ -189,6 +193,12 @@ int runCli(int argc, char *argv[]) {
                 outMp3 = args.at(++i);
             else if (a == "--clips-dir" && i + 1 < args.size())
                 clipsDir = args.at(++i);
+            else if (a == "--by-speaker-dir" && i + 1 < args.size())
+                bySpeakerDir = args.at(++i);
+            else if (a == "--srt" && i + 1 < args.size())
+                srtPath = args.at(++i);
+            else if (a == "--chapters" && i + 1 < args.size())
+                chaptersPath = args.at(++i);
             else if (a == "--bitrate" && i + 1 < args.size())
                 bitrate = args.at(++i).toInt();
             else if (a == "--normalize")
@@ -199,8 +209,9 @@ int runCli(int argc, char *argv[]) {
                 fileArg = a;
         }
 
-        if (fileArg.isEmpty() || (outMp3.isEmpty() && clipsDir.isEmpty())) {
-            printErr("Usage: parlocue export <file> [--output out.mp3] [--clips-dir dir]", json);
+        if (fileArg.isEmpty() || (outMp3.isEmpty() && clipsDir.isEmpty() && bySpeakerDir.isEmpty()
+                                  && srtPath.isEmpty() && chaptersPath.isEmpty())) {
+            printErr("Usage: parlocue export <file> [--output out.mp3] [--clips-dir dir] [--by-speaker-dir dir] [--srt out.srt] [--chapters out.txt]", json);
             return 1;
         }
 
@@ -217,6 +228,15 @@ int runCli(int argc, char *argv[]) {
             printErr(err, json);
             return 1;
         }
+        if (!bySpeakerDir.isEmpty() && !backend.exportBySpeakerSync(bySpeakerDir, bitrate, normalize, &err)) {
+            printErr(err, json);
+            return 1;
+        }
+        if ((!srtPath.isEmpty() || !chaptersPath.isEmpty())
+            && !backend.exportSubtitlesSync(srtPath, chaptersPath, &err)) {
+            printErr(err, json);
+            return 1;
+        }
 
         if (json) {
             QJsonObject o;
@@ -224,12 +244,21 @@ int runCli(int argc, char *argv[]) {
             o.insert("lines", backend.lineCount());
             if (!outMp3.isEmpty()) o.insert("output", outMp3);
             if (!clipsDir.isEmpty()) o.insert("clipsDir", clipsDir);
+            if (!bySpeakerDir.isEmpty()) o.insert("bySpeakerDir", bySpeakerDir);
+            if (!srtPath.isEmpty()) o.insert("srt", srtPath);
+            if (!chaptersPath.isEmpty()) o.insert("chapters", chaptersPath);
             printOut(o);
         } else {
             if (!outMp3.isEmpty())
                 std::fprintf(stdout, "Exported %s\n", outMp3.toUtf8().constData());
             if (!clipsDir.isEmpty())
                 std::fprintf(stdout, "Exported clips to %s\n", clipsDir.toUtf8().constData());
+            if (!bySpeakerDir.isEmpty())
+                std::fprintf(stdout, "Exported speaker sections to %s\n", bySpeakerDir.toUtf8().constData());
+            if (!srtPath.isEmpty())
+                std::fprintf(stdout, "Exported subtitles %s\n", srtPath.toUtf8().constData());
+            if (!chaptersPath.isEmpty())
+                std::fprintf(stdout, "Exported chapters %s\n", chaptersPath.toUtf8().constData());
         }
         return 0;
     }
