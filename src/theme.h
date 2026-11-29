@@ -15,6 +15,7 @@ class Theme : public QObject {
     Q_PROPERTY(QColor accentText READ accentText NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
     Q_PROPERTY(bool isDark READ isDark NOTIFY changed)
+    Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
 
     Q_PROPERTY(QColor bgTop READ bgTop NOTIFY changed)
     Q_PROPERTY(QColor bgMid READ bgMid NOTIFY changed)
@@ -50,7 +51,8 @@ class Theme : public QObject {
     Q_PROPERTY(QColor overrideBg READ overrideBg NOTIFY changed)
 
 public:
-    explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {});
+    explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr,
+                   const QString &hyprctl = {}, const QString &modeFile = {});
     ~Theme() override;
 
     QString accent() const { return m_accent; }
@@ -60,6 +62,9 @@ public:
     QColor accentText() const { return m_accentText; }
     int radius() const { return m_radius; }
     bool isDark() const { return m_isDark; }
+    QString themeMode() const { return m_themeMode; }
+    void setThemeMode(const QString &mode);
+    Q_INVOKABLE void cycleThemeMode();
 
     QColor bgTop() const { return m_bgTop; }
     QColor bgMid() const { return m_bgMid; }
@@ -102,9 +107,13 @@ signals:
 private:
     void reload();
     void refreshRounding();
+    void loadThemeMode();
+    void saveThemeMode() const;
     bool applyColorsToml(const QString &path);
 
     QString m_directory;
+    QString m_modeFile;
+    QString m_themeMode = "auto"; // "auto" (Follow Omarchy) | "light" | "dark"
     QString m_accent = "#FFD60A";
     QColor m_accentControl;
     QColor m_accentControlForeground;

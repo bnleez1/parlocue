@@ -86,6 +86,14 @@ QString cleanDisplayName(const QString &shortName, const QString &friendlyName) 
     return shortName;
 }
 
+QString cleanSpeakerLabel(const QString &displayName) {
+    QString label = displayName.trimmed();
+    static const QRegularExpression suffixRe(R"(\s*(?:Multilingual|Expressive)$)",
+                                             QRegularExpression::CaseInsensitiveOption);
+    label.remove(suffixRe);
+    return label.trimmed().isEmpty() ? displayName.trimmed() : label.trimmed();
+}
+
 int parsePauseTagMs(const QString &line) {
     static const QRegularExpression re(
         R"(^\s*[\[\(]\s*pause\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|seconds?)?\s*[\]\)]\s*$)",
@@ -129,15 +137,25 @@ QVariant SpeakerModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_speakers.size())
         return {};
     const auto &s = m_speakers.at(index.row());
+    const auto meta = m_voiceMeta.value(s.voice);
     switch (role) {
     case IdRole: return s.id;
     case NameRole: return s.name;
     case VoiceRole: return s.voice;
-    case VoiceDisplayRole: return m_voiceDisplays.value(s.voice, cleanDisplayName(s.voice, {}));
+    case VoiceDisplayRole: return !meta.display.isEmpty() ? meta.display : cleanSpeakerLabel(cleanDisplayName(s.voice, {}));
     case RateRole: return s.rate;
     case PitchRole: return s.pitch;
     case DefaultPauseMsRole: return s.defaultPauseMs;
     case ColorRole: return s.color;
+    case IsAutoPoolRole: return s.isAutoPool;
+    case LocaleRole: {
+        if (!meta.locale.isEmpty())
+            return meta.locale;
+        const QStringList parts = s.voice.split('-');
+        return parts.size() >= 2 ? parts.at(0) + '-' + parts.at(1) : QString();
+    }
+    case GenderRole: return meta.gender;
+    case LineCountRole: return m_lineCounts.value(s.id, 0);
     default: return {};
     }
 }
@@ -151,7 +169,11 @@ QHash<int, QByteArray> SpeakerModel::roleNames() const {
         {RateRole, "rate"},
         {PitchRole, "pitch"},
         {DefaultPauseMsRole, "defaultPauseMs"},
-        {ColorRole, "color"}
+        {ColorRole, "color"},
+        {IsAutoPoolRole, "isAutoPool"},
+        {LocaleRole, "locale"},
+        {GenderRole, "gender"},
+        {LineCountRole, "lineCount"}
     };
 }
 
@@ -161,10 +183,16 @@ void SpeakerModel::setSpeakers(const QVector<Speaker> &speakers) {
     endResetModel();
 }
 
-void SpeakerModel::setVoiceDisplayLookup(const QHash<QString, QString> &lookup) {
-    m_voiceDisplays = lookup;
+void SpeakerModel::setVoiceMetaLookup(const QHash<QString, VoiceMeta> &lookup) {
+    m_voiceMeta = lookup;
     if (!m_speakers.isEmpty())
-        emit dataChanged(index(0), index(m_speakers.size() - 1), {VoiceDisplayRole});
+        emit dataChanged(index(0), index(m_speakers.size() - 1), {VoiceDisplayRole, LocaleRole, GenderRole});
+}
+
+void SpeakerModel::setLineCounts(const QHash<QString, int> &counts) {
+    m_lineCounts = counts;
+    if (!m_speakers.isEmpty())
+        emit dataChanged(index(0), index(m_speakers.size() - 1), {LineCountRole});
 }
 
 void SpeakerModel::notifyUpdated(int row) {
@@ -275,7 +303,8 @@ void ScriptLineModel::notifyUpdated(int row) {
 
 void ScriptLineModel::notifySpeakerChanged() {
     if (!m_lines.isEmpty())
-        emit dataChanged(index(0), index(m_lines.size() - 1), {SpeakerNameRole, SpeakerColorRole});
+        emit dataChanged(index(0), index(m_lines.size() - 1),
+                         {SpeakerNameRole, SpeakerColorRole, SpeakerVoiceRole, SpeakerVoiceDisplayRole});
 }
 
 // ---------------- VoiceModel ----------------
@@ -444,6 +473,8 @@ Backend::Backend(FilePicker *picker, const QString &cacheDir, const QString &pyt
 
     ensureBridgeExtracted();
     loadFavorites();
+    loadRecentProjects();
+    loadGlobalPronunciations();
     loadCachedVoices();
     newProject();
 
@@ -638,10 +669,16 @@ void Backend::loadCachedVoices() {
     }
 
     m_voiceModel.setAllVoices(entries);
-    QHash<QString, QString> lookup;
-    for (const auto &v : entries)
-        lookup.insert(v.shortName, QStringLiteral("%1 (%2)").arg(v.displayName, v.locale));
-    m_speakerModel.setVoiceDisplayLookup(lookup);
+    QHash<QString, VoiceMeta> lookup;
+    for (const auto &v : entries) {
+        const QString cleanLabel = cleanSpeakerLabel(v.displayName);
+        lookup.insert(v.shortName, {
+            QStringLiteral("%1 (%2)").arg(cleanLabel, v.locale),
+            v.locale,
+            v.gender
+        });
+    }
+    m_speakerModel.setVoiceMetaLookup(lookup);
     emit voicesChanged();
 }
 
@@ -674,6 +711,183 @@ void Backend::saveFavorites() {
         file.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
         file.commit();
     }
+}
+
+void Backend::loadRecentProjects() {
+    m_recentProjects.clear();
+    QFile file(m_cacheDir + "/recent.json");
+    if (file.open(QIODevice::ReadOnly)) {
+        for (const auto &v : QJsonDocument::fromJson(file.readAll()).array()) {
+            const QString p = v.toString();
+            if (!p.isEmpty() && QFileInfo::exists(p) && !m_recentProjects.contains(p))
+                m_recentProjects.append(p);
+        }
+    }
+    if (m_recentProjects.size() > 8)
+        m_recentProjects = m_recentProjects.mid(0, 8);
+    emit recentProjectsChanged();
+}
+
+void Backend::saveRecentProjects() {
+    QSaveFile file(m_cacheDir + "/recent.json");
+    if (file.open(QIODevice::WriteOnly)) {
+        QJsonArray arr;
+        for (const auto &p : m_recentProjects)
+            arr.append(p);
+        file.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+void Backend::recordRecentProject(const QString &path) {
+    const QString abs = QFileInfo(path).absoluteFilePath();
+    if (abs.isEmpty())
+        return;
+    m_recentProjects.removeAll(abs);
+    m_recentProjects.prepend(abs);
+    while (m_recentProjects.size() > 8)
+        m_recentProjects.removeLast();
+    saveRecentProjects();
+    emit recentProjectsChanged();
+}
+
+QVariantList Backend::recentProjects() const {
+    QVariantList out;
+    for (const auto &p : m_recentProjects) {
+        const QFileInfo fi(p);
+        out.append(QVariantMap{
+            {"path", p},
+            {"name", fi.fileName()},
+            {"dir", fi.absolutePath()}
+        });
+    }
+    return out;
+}
+
+void Backend::clearRecentProjects() {
+    if (m_recentProjects.isEmpty())
+        return;
+    m_recentProjects.clear();
+    saveRecentProjects();
+    emit recentProjectsChanged();
+}
+
+void Backend::loadGlobalPronunciations() {
+    m_globalPronunciations.clear();
+    QFile file(m_cacheDir + "/pronunciations.json");
+    if (file.open(QIODevice::ReadOnly)) {
+        for (const auto &v : QJsonDocument::fromJson(file.readAll()).array()) {
+            const QJsonObject o = v.toObject();
+            const QString match = o.value("match").toString().trimmed();
+            const QString repl = o.value("replacement").toString().trimmed();
+            if (!match.isEmpty() && !repl.isEmpty())
+                m_globalPronunciations.append({match, repl, o.value("wholeWord").toBool(true)});
+        }
+    }
+    emit pronunciationsChanged();
+}
+
+void Backend::saveGlobalPronunciations() {
+    QSaveFile file(m_cacheDir + "/pronunciations.json");
+    if (file.open(QIODevice::WriteOnly)) {
+        QJsonArray arr;
+        for (const auto &r : m_globalPronunciations) {
+            arr.append(QJsonObject{
+                {"match", r.match},
+                {"replacement", r.replacement},
+                {"wholeWord", r.wholeWord}
+            });
+        }
+        file.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+        file.commit();
+    }
+}
+
+QVariantList Backend::globalPronunciations() const {
+    QVariantList out;
+    for (const auto &r : m_globalPronunciations) {
+        out.append(QVariantMap{
+            {"match", r.match},
+            {"replacement", r.replacement},
+            {"wholeWord", r.wholeWord}
+        });
+    }
+    return out;
+}
+
+QVariantList Backend::projectPronunciations() const {
+    QVariantList out;
+    for (const auto &r : m_projectPronunciations) {
+        out.append(QVariantMap{
+            {"match", r.match},
+            {"replacement", r.replacement},
+            {"wholeWord", r.wholeWord}
+        });
+    }
+    return out;
+}
+
+void Backend::addPronunciationRule(bool isProject, const QString &match, const QString &replacement, bool wholeWord) {
+    const QString m = match.trimmed();
+    const QString r = replacement.trimmed();
+    if (m.isEmpty() || r.isEmpty())
+        return;
+
+    auto &list = isProject ? m_projectPronunciations : m_globalPronunciations;
+    if (isProject)
+        pushUndoSnapshot();
+
+    bool replaced = false;
+    for (auto &rule : list) {
+        if (rule.match.compare(m, Qt::CaseInsensitive) == 0) {
+            rule.match = m;
+            rule.replacement = r;
+            rule.wholeWord = wholeWord;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        list.append({m, r, wholeWord});
+
+    if (isProject)
+        markDirty();
+    else
+        saveGlobalPronunciations();
+
+    updateClipStatesFromCache();
+    emit pronunciationsChanged();
+}
+
+void Backend::removePronunciationRule(bool isProject, int index) {
+    auto &list = isProject ? m_projectPronunciations : m_globalPronunciations;
+    if (index < 0 || index >= list.size())
+        return;
+    if (isProject)
+        pushUndoSnapshot();
+    list.removeAt(index);
+    if (isProject)
+        markDirty();
+    else
+        saveGlobalPronunciations();
+
+    updateClipStatesFromCache();
+    emit pronunciationsChanged();
+}
+
+void Backend::updateSpeakerLineCounts() {
+    QHash<QString, int> counts;
+    const auto &speakers = m_speakerModel.items();
+    QSet<QString> validIds;
+    for (const auto &s : speakers)
+        validIds.insert(s.id);
+    const QString fallbackId = speakers.isEmpty() ? QString() : speakers.first().id;
+    for (const auto &l : m_lineModel.items()) {
+        const QString id = validIds.contains(l.speakerId) ? l.speakerId : fallbackId;
+        if (!id.isEmpty())
+            counts[id] = counts.value(id, 0) + 1;
+    }
+    m_speakerModel.setLineCounts(counts);
 }
 
 void Backend::refreshVoices() {
@@ -807,6 +1021,58 @@ QString Backend::buildFfmpegFilterScript(const QVector<int> &pauseMsPerClip, boo
     return parts.join(";\n");
 }
 
+QString Backend::applyPronunciations(const QString &text, const QVector<PronunciationRule> &rules) {
+    if (text.isEmpty() || rules.isEmpty())
+        return text;
+    QString out = text;
+    for (const auto &rule : rules) {
+        if (rule.match.isEmpty())
+            continue;
+        const QString escaped = QRegularExpression::escape(rule.match);
+        const QString pattern = rule.wholeWord
+            ? QStringLiteral(R"((?<![\p{L}\p{N}_])%1(?![\p{L}\p{N}_]))").arg(escaped)
+            : escaped;
+        const QRegularExpression re(pattern, QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+        out.replace(re, rule.replacement);
+    }
+    return out;
+}
+
+QString Backend::effectiveSpokenText(const QString &text) const {
+    // Per-project overrides apply first, then global rules.
+    QString out = applyPronunciations(text, m_projectPronunciations);
+    out = applyPronunciations(out, m_globalPronunciations);
+    return out;
+}
+
+QString Backend::formatSrtTimestamp(qint64 ms) {
+    if (ms < 0) ms = 0;
+    const qint64 hrs = ms / 3600000;
+    const qint64 mins = (ms % 3600000) / 60000;
+    const qint64 secs = (ms % 60000) / 1000;
+    const qint64 millis = ms % 1000;
+    return QStringLiteral("%1:%2:%3,%4")
+        .arg(hrs, 2, 10, QChar('0'))
+        .arg(mins, 2, 10, QChar('0'))
+        .arg(secs, 2, 10, QChar('0'))
+        .arg(millis, 3, 10, QChar('0'));
+}
+
+QString Backend::formatChapterTimestamp(qint64 ms) {
+    if (ms < 0) ms = 0;
+    const qint64 totalSec = ms / 1000;
+    const qint64 hrs = totalSec / 3600;
+    const qint64 mins = (totalSec % 3600) / 60;
+    const qint64 secs = totalSec % 60;
+    if (hrs > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hrs)
+            .arg(mins, 2, 10, QChar('0'))
+            .arg(secs, 2, 10, QChar('0'));
+    }
+    return QStringLiteral("%1:%2").arg(mins).arg(secs, 2, 10, QChar('0'));
+}
+
 QString Backend::formatDuration(qint64 ms) {
     if (ms < 0) ms = 0;
     const qint64 totalSec = ms / 1000;
@@ -818,15 +1084,17 @@ QString Backend::formatDuration(qint64 ms) {
 // ---------------- Undo / Redo & Snapshot ----------------
 
 ProjectSnapshot Backend::captureSnapshot() const {
-    return {m_title, m_defaultPauseMs, m_speakerModel.items(), m_lineModel.items()};
+    return {m_title, m_defaultPauseMs, m_speakerModel.items(), m_lineModel.items(), m_projectPronunciations};
 }
 
 void Backend::restoreSnapshot(const ProjectSnapshot &snap) {
     m_title = snap.title;
     m_defaultPauseMs = snap.defaultPauseMs;
+    m_projectPronunciations = snap.projectPronunciations;
     m_speakerModel.setSpeakers(snap.speakers);
     m_lineModel.setSpeakers(&m_speakerModel.items());
     m_lineModel.setLines(snap.lines);
+    updateSpeakerLineCounts();
     if (m_selectedSpeakerIndex >= m_speakerModel.items().size())
         m_selectedSpeakerIndex = qMax(0, m_speakerModel.items().size() - 1);
     if (m_selectedLineIndex >= m_lineModel.items().size())
@@ -835,6 +1103,7 @@ void Backend::restoreSnapshot(const ProjectSnapshot &snap) {
     emit projectChanged();
     emit selectionChanged();
     emit linesChanged();
+    emit pronunciationsChanged();
 }
 
 void Backend::pushUndoSnapshot() {
@@ -874,6 +1143,11 @@ QVariantMap Backend::selectedSpeaker() const {
     if (m_selectedSpeakerIndex < 0 || m_selectedSpeakerIndex >= speakers.size())
         return {};
     const auto &s = speakers.at(m_selectedSpeakerIndex);
+    int lineCountForSp = 0;
+    for (const auto &l : m_lineModel.items()) {
+        if (l.speakerId == s.id)
+            ++lineCountForSp;
+    }
     return {
         {"id", s.id},
         {"name", s.name},
@@ -882,7 +1156,9 @@ QVariantMap Backend::selectedSpeaker() const {
         {"rate", s.rate},
         {"pitch", s.pitch},
         {"defaultPauseMs", s.defaultPauseMs},
-        {"color", s.color}
+        {"color", s.color},
+        {"isAutoPool", s.isAutoPool},
+        {"lineCount", lineCountForSp}
     };
 }
 
@@ -1022,8 +1298,17 @@ QString Backend::voiceLocale(const QString &shortName) const {
     return {};
 }
 
+QString Backend::speakerLabelForVoice(const QString &shortName) const {
+    for (const auto &v : m_voiceModel.allVoices()) {
+        if (v.shortName == shortName)
+            return cleanSpeakerLabel(v.displayName.isEmpty() ? cleanDisplayName(v.shortName, v.friendlyName) : v.displayName);
+    }
+    return cleanSpeakerLabel(cleanDisplayName(shortName, {}));
+}
+
 QString Backend::pickRandomVoice(const QString &speakerName, const QSet<QString> &usedVoices,
-                                 const QSet<QString> &usedLocales, const QString &avoidVoice) const {
+                                 const QSet<QString> &usedLocales, const QString &avoidVoice,
+                                 const QSet<QString> &usedNameKeys) const {
     QVector<VoiceEntry> pool;
     for (const auto &v : m_voiceModel.allVoices()) {
         if (v.locale.startsWith(QLatin1String("en-"), Qt::CaseInsensitive)
@@ -1060,6 +1345,15 @@ QString Backend::pickRandomVoice(const QString &speakerName, const QSet<QString>
         pool = filterOut(pool, [&](const VoiceEntry &v) { return v.shortName != avoidVoice; });
 
     pool = filterOut(pool, [&](const VoiceEntry &v) { return !usedVoices.contains(v.shortName); });
+
+    if (!usedNameKeys.isEmpty()) {
+        pool = filterOut(pool, [&](const VoiceEntry &v) {
+            const QString label = cleanSpeakerLabel(
+                v.displayName.isEmpty() ? cleanDisplayName(v.shortName, v.friendlyName) : v.displayName);
+            return !usedNameKeys.contains(label.toLower());
+        });
+    }
+
     pool = filterOut(pool, [&](const VoiceEntry &v) { return !usedLocales.contains(v.locale); });
 
     // Pick uniformly by dialect/locale first so every English accent has equal chance.
@@ -1075,6 +1369,99 @@ QString Backend::pickRandomVoice(const QString &speakerName, const QSet<QString>
             localePool.append(v);
     }
     return localePool.at(QRandomGenerator::global()->bounded(localePool.size())).shortName;
+}
+
+QSet<QString> Backend::activeSpeakerIds(const QVector<Speaker> &speakers, const QVector<ScriptLine> &lines) const {
+    QSet<QString> validIds;
+    for (const auto &s : speakers)
+        validIds.insert(s.id);
+
+    QSet<QString> active;
+    for (const auto &l : lines) {
+        if (validIds.contains(l.speakerId))
+            active.insert(l.speakerId);
+        else if (!speakers.isEmpty())
+            active.insert(speakers.first().id);
+    }
+    if (active.isEmpty() && !speakers.isEmpty())
+        active.insert(speakers.first().id);
+    return active;
+}
+
+void Backend::ensureExtraRandomizedSpeakers(QVector<Speaker> &speakers, const QVector<ScriptLine> &lines,
+                                            bool refreshAutoPool) {
+    const QSet<QString> activeIds = activeSpeakerIds(speakers, lines);
+
+    for (auto &s : speakers) {
+        if (activeIds.contains(s.id))
+            s.isAutoPool = false;
+    }
+
+    if (refreshAutoPool) {
+        QVector<Speaker> kept;
+        kept.reserve(speakers.size());
+        for (const auto &s : speakers) {
+            if (!s.isAutoPool || activeIds.contains(s.id))
+                kept.append(s);
+        }
+        speakers = std::move(kept);
+    }
+
+    const int targetTotal = qMax(1, activeIds.size()) + kExtraRandomizedSpeakers;
+    if (speakers.size() >= targetTotal)
+        return;
+
+    QSet<QString> usedVoices;
+    QSet<QString> usedLocales;
+    QSet<QString> usedNameKeys;
+    QSet<QString> existingNamesLower;
+    for (const auto &s : speakers) {
+        usedVoices.insert(s.voice);
+        const QString loc = voiceLocale(s.voice);
+        if (!loc.isEmpty())
+            usedLocales.insert(loc);
+        existingNamesLower.insert(s.name.trimmed().toLower());
+        usedNameKeys.insert(s.name.trimmed().toLower());
+        usedNameKeys.insert(speakerLabelForVoice(s.voice).toLower());
+    }
+
+    QSet<QString> allEnglishLocales;
+    for (const auto &v : m_voiceModel.allVoices()) {
+        if (v.locale.startsWith(QLatin1String("en-"), Qt::CaseInsensitive)
+            || v.locale.compare(QLatin1String("en"), Qt::CaseInsensitive) == 0) {
+            allEnglishLocales.insert(v.locale);
+        }
+    }
+
+    while (speakers.size() < targetTotal) {
+        if (!allEnglishLocales.isEmpty() && usedLocales.size() >= allEnglishLocales.size())
+            usedLocales.clear();
+
+        const QString voice = pickRandomVoice({}, usedVoices, usedLocales, {}, usedNameKeys);
+        const QString baseName = speakerLabelForVoice(voice);
+        QString uniqueName = baseName.isEmpty() ? tr("Speaker %1").arg(speakers.size() + 1) : baseName;
+        int suffix = 2;
+        while (existingNamesLower.contains(uniqueName.toLower())) {
+            uniqueName = QStringLiteral("%1 %2").arg(baseName).arg(suffix++);
+        }
+
+        Speaker sp;
+        sp.id = newId("s");
+        sp.name = uniqueName;
+        sp.voice = voice;
+        sp.defaultPauseMs = m_defaultPauseMs;
+        sp.color = nextSpeakerColor(speakers.size());
+        sp.isAutoPool = true;
+        speakers.append(sp);
+
+        usedVoices.insert(voice);
+        const QString loc = voiceLocale(voice);
+        if (!loc.isEmpty())
+            usedLocales.insert(loc);
+        existingNamesLower.insert(uniqueName.toLower());
+        usedNameKeys.insert(uniqueName.toLower());
+        usedNameKeys.insert(baseName.toLower());
+    }
 }
 
 const Speaker *Backend::speakerById(const QString &id) const {
@@ -1098,7 +1485,8 @@ QString Backend::clipPathForLine(const ScriptLine &line) const {
     const QString voice = sp ? sp->voice : QStringLiteral("en-US-JennyNeural");
     const int rate = line.hasRateOverride ? line.rateOverride : (sp ? sp->rate : 0);
     const int pitch = line.hasPitchOverride ? line.pitchOverride : (sp ? sp->pitch : 0);
-    const QString key = clipCacheKey(line.text, voice, rate, pitch);
+    const QString spoken = effectiveSpokenText(line.text);
+    const QString key = clipCacheKey(spoken, voice, rate, pitch);
     return m_clipsDir + "/" + key + ".mp3";
 }
 
@@ -1133,6 +1521,38 @@ int Backend::wordCount() const {
     return total;
 }
 
+qint64 Backend::estimatedDurationMs() const {
+    qint64 totalMs = 0;
+    static const QRegularExpression ws("\\s+");
+    const auto &lines = m_lineModel.items();
+    int lastNonEmpty = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (!lines.at(i).text.trimmed().isEmpty())
+            lastNonEmpty = i;
+    }
+    if (lastNonEmpty < 0)
+        return 0;
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const auto &line = lines.at(i);
+        const QString trimmed = line.text.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        if (line.durationMs > 0) {
+            totalMs += line.durationMs;
+        } else {
+            const Speaker *sp = speakerById(line.speakerId);
+            const int rate = line.hasRateOverride ? line.rateOverride : (sp ? sp->rate : 0);
+            const double mult = qMax(0.5, 1.0 + rate / 100.0);
+            const int words = trimmed.split(ws, Qt::SkipEmptyParts).size();
+            totalMs += static_cast<qint64>(qRound((words / (150.0 * mult)) * 60000.0));
+        }
+        if (i < lastNonEmpty)
+            totalMs += qMax(0, line.pauseMs);
+    }
+    return totalMs;
+}
+
 // ---------------- Project Lifecycle ----------------
 
 void Backend::newProject() {
@@ -1143,6 +1563,7 @@ void Backend::newProject() {
     m_defaultPauseMs = 600;
     m_undoStack.clear();
     m_redoStack.clear();
+    m_projectPronunciations.clear();
 
     Speaker narrator;
     narrator.id = newId("s");
@@ -1156,9 +1577,14 @@ void Backend::newProject() {
     line1.text = {};
     line1.pauseMs = m_defaultPauseMs;
 
-    m_speakerModel.setSpeakers({narrator});
+    QVector<Speaker> speakers{narrator};
+    const QVector<ScriptLine> lines{line1};
+    ensureExtraRandomizedSpeakers(speakers, lines, true);
+
+    m_speakerModel.setSpeakers(speakers);
     m_lineModel.setSpeakers(&m_speakerModel.items());
-    m_lineModel.setLines({line1});
+    m_lineModel.setLines(lines);
+    updateSpeakerLineCounts();
     m_selectedSpeakerIndex = 0;
     m_selectedLineIndex = 0;
 
@@ -1166,6 +1592,7 @@ void Backend::newProject() {
     emit selectionChanged();
     emit linesChanged();
     emit historyChanged();
+    emit pronunciationsChanged();
 }
 
 void Backend::setProjectTitle(const QString &title) {
@@ -1240,6 +1667,7 @@ bool Backend::loadFromFile(const QString &path, QString *errorOut) {
         s.pitch = qBound(-50, o.value("pitch").toInt(0), 50);
         s.defaultPauseMs = qBound(0, o.value("defaultPauseMs").toInt(600), 30000);
         s.color = o.value("color").toString(nextSpeakerColor(speakers.size()));
+        s.isAutoPool = o.value("autoPool").toBool(false);
         speakers.append(s);
     }
     if (speakers.isEmpty()) {
@@ -1265,6 +1693,15 @@ bool Backend::loadFromFile(const QString &path, QString *errorOut) {
         lines.append(l);
     }
 
+    QVector<PronunciationRule> projectRules;
+    for (const auto &v : root.value("pronunciations").toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString match = o.value("match").toString().trimmed();
+        const QString repl = o.value("replacement").toString().trimmed();
+        if (!match.isEmpty() && !repl.isEmpty())
+            projectRules.append({match, repl, o.value("wholeWord").toBool(true)});
+    }
+
     stopPlayback();
     m_undoStack.clear();
     m_redoStack.clear();
@@ -1272,17 +1709,22 @@ bool Backend::loadFromFile(const QString &path, QString *errorOut) {
     m_defaultPauseMs = qBound(0, root.value("defaultPauseMs").toInt(600), 30000);
     m_projectPath = path;
     m_dirty = false;
+    m_projectPronunciations = projectRules;
+    ensureExtraRandomizedSpeakers(speakers, lines, true);
     m_speakerModel.setSpeakers(speakers);
     m_lineModel.setSpeakers(&m_speakerModel.items());
     m_lineModel.setLines(lines);
+    updateSpeakerLineCounts();
     m_selectedSpeakerIndex = 0;
     m_selectedLineIndex = 0;
     updateClipStatesFromCache();
+    recordRecentProject(path);
 
     emit projectChanged();
     emit selectionChanged();
     emit linesChanged();
     emit historyChanged();
+    emit pronunciationsChanged();
     return true;
 }
 
@@ -1302,6 +1744,8 @@ bool Backend::saveToFile(const QString &path, QString *errorOut) {
         o.insert("pitch", s.pitch);
         o.insert("defaultPauseMs", s.defaultPauseMs);
         o.insert("color", s.color);
+        if (s.isAutoPool)
+            o.insert("autoPool", true);
         spArr.append(o);
     }
     root.insert("speakers", spArr);
@@ -1320,6 +1764,18 @@ bool Backend::saveToFile(const QString &path, QString *errorOut) {
         lineArr.append(o);
     }
     root.insert("lines", lineArr);
+
+    if (!m_projectPronunciations.isEmpty()) {
+        QJsonArray pronArr;
+        for (const auto &r : m_projectPronunciations) {
+            pronArr.append(QJsonObject{
+                {"match", r.match},
+                {"replacement", r.replacement},
+                {"wholeWord", r.wholeWord}
+            });
+        }
+        root.insert("pronunciations", pronArr);
+    }
 
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -1340,9 +1796,40 @@ bool Backend::saveToFile(const QString &path, QString *errorOut) {
     if (m_title == tr("Untitled Script") || m_title.isEmpty())
         m_title = QFileInfo(path).completeBaseName();
     m_dirty = false;
+    recordRecentProject(path);
     emit projectChanged();
     setBanner(tr("Saved %1").arg(QFileInfo(path).fileName()), false);
     return true;
+}
+
+void Backend::openDroppedFile(const QString &fileUrlOrPath) {
+    QString localPath = fileUrlOrPath.trimmed();
+    if (localPath.isEmpty())
+        return;
+    const QUrl url(localPath);
+    if (url.isLocalFile())
+        localPath = url.toLocalFile();
+
+    const QFileInfo fi(localPath);
+    if (!fi.exists() || !fi.isFile()) {
+        setBanner(tr("File not found: %1").arg(localPath), true);
+        return;
+    }
+
+    const QString ext = fi.suffix().toLower();
+    if (ext == "parlocue" || ext == "recite" || ext == "txt" || ext == "md") {
+        loadFromFile(localPath);
+    } else if (ext == "docx" || ext == "doc" || ext == "pdf") {
+        QString text;
+        QString err;
+        if (!extractDocumentText(localPath, &text, &err)) {
+            setBanner(err, true);
+            return;
+        }
+        emit documentTextExtracted(text, fi.completeBaseName());
+    } else {
+        setBanner(tr("Unsupported dropped file: .%1 (use .parlocue, .txt, .docx, .doc, or .pdf)").arg(ext), true);
+    }
 }
 
 void Backend::openProjectDialog() {
@@ -1404,6 +1891,7 @@ void Backend::addLine(int afterIndex, const QString &speakerId, const QString &t
     const int insertPos = (afterIndex >= 0 && afterIndex < lines.size()) ? afterIndex + 1 : lines.size();
     m_lineModel.insertLine(insertPos, line);
     m_selectedLineIndex = insertPos;
+    updateSpeakerLineCounts();
     updateClipStatesFromCache();
     markDirty();
     emit linesChanged();
@@ -1418,6 +1906,7 @@ void Backend::duplicateLine(int index) {
     copy.id = newId("l");
     m_lineModel.insertLine(index + 1, copy);
     m_selectedLineIndex = index + 1;
+    updateSpeakerLineCounts();
     markDirty();
     emit linesChanged();
     emit selectionChanged();
@@ -1436,6 +1925,7 @@ void Backend::removeLine(int index) {
         m_lineModel.insertLine(0, empty);
     }
     m_selectedLineIndex = qBound(0, index, m_lineModel.items().size() - 1);
+    updateSpeakerLineCounts();
     markDirty();
     emit linesChanged();
     emit selectionChanged();
@@ -1482,9 +1972,26 @@ void Backend::setLineSpeaker(int index, const QString &speakerId) {
     if (lines[index].speakerId == speakerId) return;
     pushUndoSnapshot();
     lines[index].speakerId = speakerId;
+    bool speakerListChanged = false;
+    auto speakers = m_speakerModel.items();
+    for (auto &s : speakers) {
+        if (s.id == speakerId && s.isAutoPool) {
+            s.isAutoPool = false;
+            speakerListChanged = true;
+            break;
+        }
+    }
+    const int beforeSize = speakers.size();
+    ensureExtraRandomizedSpeakers(speakers, lines, false);
+    if (speakers.size() != beforeSize || speakerListChanged) {
+        m_speakerModel.setSpeakers(speakers);
+        m_lineModel.setSpeakers(&m_speakerModel.items());
+    }
     m_lineModel.notifyUpdated(index);
+    updateSpeakerLineCounts();
     updateClipStatesFromCache();
     markDirty();
+    emit linesChanged();
 }
 
 void Backend::cycleLineSpeaker(int index) {
@@ -1511,6 +2018,7 @@ void Backend::setLinePause(int index, int pauseMs) {
     lines[index].pauseMs = clamped;
     m_lineModel.notifyUpdated(index);
     markDirty();
+    emit linesChanged();
 }
 
 void Backend::setLineRateOverride(int index, bool enabled, int rate) {
@@ -1522,6 +2030,7 @@ void Backend::setLineRateOverride(int index, bool enabled, int rate) {
     m_lineModel.notifyUpdated(index);
     updateClipStatesFromCache();
     markDirty();
+    emit linesChanged();
 }
 
 void Backend::setLinePitchOverride(int index, bool enabled, int pitch) {
@@ -1543,6 +2052,7 @@ void Backend::applyDefaultPauseToAll() {
         m_lineModel.notifyUpdated(i);
     }
     markDirty();
+    emit linesChanged();
 }
 
 // ---------------- Speaker Editing ----------------
@@ -1584,10 +2094,60 @@ void Backend::removeSpeaker(int index) {
             lines[i].speakerId = fallbackId;
     }
     m_lineModel.notifySpeakerChanged();
+    updateSpeakerLineCounts();
     updateClipStatesFromCache();
     m_selectedSpeakerIndex = qBound(0, index, speakers.size() - 1);
     markDirty();
     emit selectionChanged();
+}
+
+void Backend::reassignSpeakerLines(const QString &fromSpeakerId, const QString &toSpeakerId) {
+    if (fromSpeakerId.isEmpty() || toSpeakerId.isEmpty() || fromSpeakerId == toSpeakerId)
+        return;
+    if (speakerIndexForId(toSpeakerId) < 0)
+        return;
+
+    auto &lines = m_lineModel.items();
+    bool anyChanged = false;
+    for (const auto &l : lines) {
+        if (l.speakerId == fromSpeakerId) {
+            anyChanged = true;
+            break;
+        }
+    }
+    if (!anyChanged)
+        return;
+
+    pushUndoSnapshot();
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines[i].speakerId == fromSpeakerId) {
+            lines[i].speakerId = toSpeakerId;
+            m_lineModel.notifyUpdated(i);
+        }
+    }
+
+    auto speakers = m_speakerModel.items();
+    bool listChanged = false;
+    for (auto &s : speakers) {
+        if (s.id == toSpeakerId && s.isAutoPool) {
+            s.isAutoPool = false;
+            listChanged = true;
+            break;
+        }
+    }
+    const int beforeSize = speakers.size();
+    ensureExtraRandomizedSpeakers(speakers, lines, false);
+    if (speakers.size() != beforeSize || listChanged) {
+        m_speakerModel.setSpeakers(speakers);
+        m_lineModel.setSpeakers(&m_speakerModel.items());
+    }
+
+    updateSpeakerLineCounts();
+    m_lineModel.notifySpeakerChanged();
+    updateClipStatesFromCache();
+    markDirty();
+    emit linesChanged();
+    emit selectedSpeakerChanged();
 }
 
 void Backend::setSpeakerName(int index, const QString &name) {
@@ -1597,6 +2157,7 @@ void Backend::setSpeakerName(int index, const QString &name) {
     if (clean.isEmpty() || speakers[index].name == clean) return;
     pushUndoSnapshot();
     speakers[index].name = clean;
+    speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
     m_lineModel.notifySpeakerChanged();
     markDirty();
@@ -1608,6 +2169,7 @@ void Backend::setSpeakerVoice(int index, const QString &shortName) {
     if (speakers[index].voice == shortName) return;
     pushUndoSnapshot();
     speakers[index].voice = shortName;
+    speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
     m_lineModel.notifySpeakerChanged();
     updateClipStatesFromCache();
@@ -1631,12 +2193,54 @@ void Backend::randomizeSpeakerVoices() {
     pushUndoSnapshot();
     QSet<QString> usedVoices;
     QSet<QString> usedLocales;
+    QSet<QString> usedNameKeys;
+    QSet<QString> existingNamesLower;
+
+    QSet<QString> allEnglishLocales;
+    for (const auto &v : m_voiceModel.allVoices()) {
+        if (v.locale.startsWith(QLatin1String("en-"), Qt::CaseInsensitive)
+            || v.locale.compare(QLatin1String("en"), Qt::CaseInsensitive) == 0) {
+            allEnglishLocales.insert(v.locale);
+        }
+    }
+
+    // First randomize script / user-defined speakers (preserving names and gender hints).
     for (auto &sp : speakers) {
+        if (sp.isAutoPool)
+            continue;
+        if (!allEnglishLocales.isEmpty() && usedLocales.size() >= allEnglishLocales.size())
+            usedLocales.clear();
         sp.voice = pickRandomVoice(sp.name, usedVoices, usedLocales, sp.voice);
         usedVoices.insert(sp.voice);
         const QString loc = voiceLocale(sp.voice);
         if (!loc.isEmpty())
             usedLocales.insert(loc);
+        existingNamesLower.insert(sp.name.trimmed().toLower());
+        usedNameKeys.insert(sp.name.trimmed().toLower());
+        usedNameKeys.insert(speakerLabelForVoice(sp.voice).toLower());
+    }
+
+    // Then refresh auto-pool speakers with brand-new randomized voices and names.
+    for (auto &sp : speakers) {
+        if (!sp.isAutoPool)
+            continue;
+        if (!allEnglishLocales.isEmpty() && usedLocales.size() >= allEnglishLocales.size())
+            usedLocales.clear();
+        sp.voice = pickRandomVoice({}, usedVoices, usedLocales, sp.voice, usedNameKeys);
+        const QString baseName = speakerLabelForVoice(sp.voice);
+        QString uniqueName = baseName.isEmpty() ? sp.name : baseName;
+        int suffix = 2;
+        while (existingNamesLower.contains(uniqueName.toLower())) {
+            uniqueName = QStringLiteral("%1 %2").arg(baseName).arg(suffix++);
+        }
+        sp.name = uniqueName;
+        usedVoices.insert(sp.voice);
+        const QString loc = voiceLocale(sp.voice);
+        if (!loc.isEmpty())
+            usedLocales.insert(loc);
+        existingNamesLower.insert(uniqueName.toLower());
+        usedNameKeys.insert(uniqueName.toLower());
+        usedNameKeys.insert(baseName.toLower());
     }
 
     m_speakerModel.setSpeakers(speakers);
@@ -1653,9 +2257,11 @@ void Backend::setSpeakerRate(int index, int rate) {
     const int clamped = qBound(-50, rate, 100);
     if (speakers[index].rate == clamped) return;
     speakers[index].rate = clamped;
+    speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
     updateClipStatesFromCache();
     markDirty();
+    emit linesChanged();
 }
 
 void Backend::setSpeakerPitch(int index, int pitch) {
@@ -1664,6 +2270,7 @@ void Backend::setSpeakerPitch(int index, int pitch) {
     const int clamped = qBound(-50, pitch, 50);
     if (speakers[index].pitch == clamped) return;
     speakers[index].pitch = clamped;
+    speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
     updateClipStatesFromCache();
     markDirty();
@@ -1675,6 +2282,7 @@ void Backend::setSpeakerDefaultPause(int index, int pauseMs) {
     const int clamped = qBound(0, pauseMs, 30000);
     if (speakers[index].defaultPauseMs == clamped) return;
     speakers[index].defaultPauseMs = clamped;
+    speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
     markDirty();
 }
@@ -1775,9 +2383,11 @@ void Backend::importScriptText(const QString &rawText, bool detectSpeakers,
     QVector<Speaker> speakers = m_speakerModel.items();
     QSet<QString> newlyAddedIds;
     auto findOrAddSpeaker = [&](const QString &name) -> QString {
-        for (const auto &s : speakers) {
-            if (s.name.compare(name, Qt::CaseInsensitive) == 0)
+        for (auto &s : speakers) {
+            if (s.name.compare(name, Qt::CaseInsensitive) == 0) {
+                s.isAutoPool = false;
                 return s.id;
+            }
         }
         Speaker sp;
         sp.id = newId("s");
@@ -1785,6 +2395,7 @@ void Backend::importScriptText(const QString &rawText, bool detectSpeakers,
         sp.voice = pickVoiceForSpeakerName(name, speakers.size());
         sp.defaultPauseMs = m_defaultPauseMs;
         sp.color = nextSpeakerColor(speakers.size());
+        sp.isAutoPool = false;
         speakers.append(sp);
         newlyAddedIds.insert(sp.id);
         return sp.id;
@@ -1807,13 +2418,25 @@ void Backend::importScriptText(const QString &rawText, bool detectSpeakers,
         lines.append(line);
     }
 
+    if (replaceExisting) {
+        QVector<Speaker> activeSpeakers;
+        activeSpeakers.reserve(importedSpeakerIds.size());
+        for (auto &sp : speakers) {
+            if (importedSpeakerIds.contains(sp.id)) {
+                sp.color = nextSpeakerColor(activeSpeakers.size());
+                activeSpeakers.append(sp);
+            }
+        }
+        speakers = std::move(activeSpeakers);
+    }
+
     if (randomizeVoices) {
         const QSet<QString> &targetIds = replaceExisting ? importedSpeakerIds : newlyAddedIds;
         QSet<QString> usedVoices;
         QSet<QString> usedLocales;
         if (!replaceExisting) {
             for (const auto &sp : speakers) {
-                if (!targetIds.contains(sp.id)) {
+                if (!targetIds.contains(sp.id) && !sp.isAutoPool) {
                     usedVoices.insert(sp.voice);
                     const QString loc = voiceLocale(sp.voice);
                     if (!loc.isEmpty())
@@ -1832,9 +2455,12 @@ void Backend::importScriptText(const QString &rawText, bool detectSpeakers,
         }
     }
 
+    ensureExtraRandomizedSpeakers(speakers, lines, true);
+
     m_speakerModel.setSpeakers(speakers);
     m_lineModel.setSpeakers(&m_speakerModel.items());
     m_lineModel.setLines(lines);
+    updateSpeakerLineCounts();
     m_selectedSpeakerIndex = 0;
     m_selectedLineIndex = 0;
     updateClipStatesFromCache();
@@ -2082,19 +2708,20 @@ void Backend::playLine(int index) {
     startBatchSynthesis({index}, PendingAction::None);
 }
 
-void Backend::playAll() {
+void Backend::playFromLine(int startIndex) {
     if (!m_ttsAvailable) {
         setBanner(m_ttsStatusMessage, true);
         return;
     }
     if (!m_ffmpegAvailable) {
-        setBanner(tr("ffmpeg is required to stitch full-script preview."), true);
+        setBanner(tr("ffmpeg is required to stitch script preview."), true);
         return;
     }
 
-    QVector<int> nonEmpty;
     const auto &lines = m_lineModel.items();
-    for (int i = 0; i < lines.size(); ++i) {
+    const int from = qBound(0, startIndex, qMax(0, lines.size() - 1));
+    QVector<int> nonEmpty;
+    for (int i = from; i < lines.size(); ++i) {
         if (!lines.at(i).text.trimmed().isEmpty())
             nonEmpty.append(i);
     }
@@ -2103,9 +2730,14 @@ void Backend::playAll() {
         return;
     }
 
+    m_pendingPlayStartLine = from;
     m_pendingSinglePlayLine = -1;
     m_pendingSinglePlayKey.clear();
     startBatchSynthesis(nonEmpty, PendingAction::PlayAll);
+}
+
+void Backend::playAll() {
+    playFromLine(0);
 }
 
 void Backend::startBatchSynthesis(const QVector<int> &lineIndices, PendingAction nextAction) {
@@ -2137,7 +2769,7 @@ void Backend::startBatchSynthesis(const QVector<int> &lineIndices, PendingAction
 
         SynthTask task;
         task.lineIndex = idx;
-        task.text = line.text.trimmed();
+        task.text = effectiveSpokenText(line.text.trimmed());
         task.voice = voice;
         task.rate = formatRate(rate);
         task.pitch = formatPitch(pitch);
@@ -2251,7 +2883,7 @@ void Backend::finishBatchSynthesis() {
     m_pendingAction = PendingAction::None;
 
     if (action == PendingAction::PlayAll) {
-        runStitchForPreview();
+        runStitchForPreview(m_pendingPlayStartLine);
     } else if (action == PendingAction::ExportCombined) {
         runExportCombined(m_pendingCombinedPath);
     } else if (action == PendingAction::ExportClips) {
@@ -2259,6 +2891,8 @@ void Backend::finishBatchSynthesis() {
     } else if (action == PendingAction::ExportBoth) {
         runExportClips(m_pendingClipsDir);
         runExportCombined(m_pendingCombinedPath);
+    } else if (action == PendingAction::ExportBySpeaker) {
+        runExportBySpeaker(m_pendingBySpeakerDir);
     }
 }
 
@@ -2351,14 +2985,21 @@ bool Backend::runFfmpegStitch(const QStringList &clipPaths, const QVector<int> &
     return true;
 }
 
-void Backend::runStitchForPreview() {
+void Backend::runStitchForPreview(int startLineIndex) {
     QStringList clips;
     QVector<int> pauses;
     QVector<PlaybackSegment> segments;
     qint64 cursor = 0;
 
     auto &lines = m_lineModel.items();
-    for (int i = 0; i < lines.size(); ++i) {
+    const int from = qBound(0, startLineIndex, qMax(0, lines.size() - 1));
+    int lastNonEmpty = -1;
+    for (int i = from; i < lines.size(); ++i) {
+        if (!lines[i].text.trimmed().isEmpty())
+            lastNonEmpty = i;
+    }
+
+    for (int i = from; i < lines.size(); ++i) {
         if (lines[i].text.trimmed().isEmpty())
             continue;
         const QString path = clipPathForLine(lines[i]);
@@ -2369,7 +3010,7 @@ void Backend::runStitchForPreview() {
             m_lineModel.notifyUpdated(i);
         }
         const qint64 dur = qMax<qint64>(100, lines[i].durationMs);
-        const int pause = (i < lines.size() - 1) ? lines[i].pauseMs : 0;
+        const int pause = (i < lastNonEmpty) ? lines[i].pauseMs : 0;
         segments.append({i, cursor, cursor + dur + pause});
         cursor += dur + pause;
         clips.append(path);
@@ -2391,11 +3032,12 @@ void Backend::runStitchForPreview() {
     m_player->setSource(QUrl::fromLocalFile(previewPath));
     m_player->play();
     emit playbackChanged();
+    emit linesChanged();
 }
 
 // ---------------- Export ----------------
 
-void Backend::exportCombinedDialog(int bitrateKbps, bool normalize) {
+void Backend::exportCombinedDialog(int bitrateKbps, bool normalize, bool exportSrt, bool exportChapters) {
     if (!m_ttsAvailable || !m_ffmpegAvailable) {
         setBanner(m_ttsStatusMessage, true);
         return;
@@ -2403,7 +3045,7 @@ void Backend::exportCombinedDialog(int bitrateKbps, bool normalize) {
     const QString suggested = sanitizeFilePart(m_title) + ".mp3";
     const QList<FileFilter> filters = {{tr("MP3 Audio (*.mp3)"), {"*.mp3"}}};
     m_picker->saveFile(tr("Export Combined MP3"), suggested, filters,
-                       [this, bitrateKbps, normalize](const QString &path) {
+                       [this, bitrateKbps, normalize, exportSrt, exportChapters](const QString &path) {
         if (path.isEmpty()) return;
         QString out = path;
         if (!out.endsWith(".mp3", Qt::CaseInsensitive))
@@ -2411,6 +3053,8 @@ void Backend::exportCombinedDialog(int bitrateKbps, bool normalize) {
         m_pendingCombinedPath = out;
         m_pendingBitrate = bitrateKbps;
         m_pendingNormalize = normalize;
+        m_pendingExportSrt = exportSrt;
+        m_pendingExportChapters = exportChapters;
 
         QVector<int> nonEmpty;
         for (int i = 0; i < m_lineModel.items().size(); ++i)
@@ -2438,7 +3082,7 @@ void Backend::exportClipsDialog(int bitrateKbps) {
     });
 }
 
-void Backend::exportBothDialog(int bitrateKbps, bool normalize) {
+void Backend::exportBothDialog(int bitrateKbps, bool normalize, bool exportSrt, bool exportChapters) {
     if (!m_ttsAvailable || !m_ffmpegAvailable) {
         setBanner(m_ttsStatusMessage, true);
         return;
@@ -2446,18 +3090,20 @@ void Backend::exportBothDialog(int bitrateKbps, bool normalize) {
     const QString suggested = sanitizeFilePart(m_title) + ".mp3";
     const QList<FileFilter> filters = {{tr("MP3 Audio (*.mp3)"), {"*.mp3"}}};
     m_picker->saveFile(tr("Export Combined MP3"), suggested, filters,
-                       [this, bitrateKbps, normalize](const QString &mp3Path) {
+                       [this, bitrateKbps, normalize, exportSrt, exportChapters](const QString &mp3Path) {
         if (mp3Path.isEmpty()) return;
         QString out = mp3Path;
         if (!out.endsWith(".mp3", Qt::CaseInsensitive))
             out += ".mp3";
         m_picker->openDirectory(tr("Choose Folder for Individual MP3 Clips"),
-                                [this, out, bitrateKbps, normalize](const QString &dir) {
+                                [this, out, bitrateKbps, normalize, exportSrt, exportChapters](const QString &dir) {
             if (dir.isEmpty()) return;
             m_pendingCombinedPath = out;
             m_pendingClipsDir = dir;
             m_pendingBitrate = bitrateKbps;
             m_pendingNormalize = normalize;
+            m_pendingExportSrt = exportSrt;
+            m_pendingExportChapters = exportChapters;
 
             QVector<int> nonEmpty;
             for (int i = 0; i < m_lineModel.items().size(); ++i)
@@ -2465,6 +3111,26 @@ void Backend::exportBothDialog(int bitrateKbps, bool normalize) {
                     nonEmpty.append(i);
             startBatchSynthesis(nonEmpty, PendingAction::ExportBoth);
         });
+    });
+}
+
+void Backend::exportBySpeakerDialog(int bitrateKbps, bool normalize) {
+    if (!m_ttsAvailable || !m_ffmpegAvailable) {
+        setBanner(m_ttsStatusMessage, true);
+        return;
+    }
+    m_picker->openDirectory(tr("Choose Folder for Per-Speaker MP3 Sections"),
+                            [this, bitrateKbps, normalize](const QString &dir) {
+        if (dir.isEmpty()) return;
+        m_pendingBySpeakerDir = dir;
+        m_pendingBitrate = bitrateKbps;
+        m_pendingNormalize = normalize;
+
+        QVector<int> nonEmpty;
+        for (int i = 0; i < m_lineModel.items().size(); ++i)
+            if (!m_lineModel.items().at(i).text.trimmed().isEmpty())
+                nonEmpty.append(i);
+        startBatchSynthesis(nonEmpty, PendingAction::ExportBySpeaker);
     });
 }
 
@@ -2478,7 +3144,25 @@ void Backend::runExportCombined(const QString &outPath) {
     }
     QString err;
     if (runFfmpegStitch(clips, pauses, outPath, m_pendingBitrate, m_pendingNormalize, &err)) {
-        const QString msg = tr("Exported %1").arg(QFileInfo(outPath).fileName());
+        QStringList extras;
+        if (m_pendingExportSrt || m_pendingExportChapters) {
+            const QFileInfo fi(outPath);
+            const QString basePath = fi.absolutePath() + "/" + fi.completeBaseName();
+            const QString srtPath = m_pendingExportSrt ? basePath + ".srt" : QString();
+            const QString chPath = m_pendingExportChapters ? basePath + "_chapters.txt" : QString();
+            QString subErr;
+            if (exportSubtitlesSync(srtPath, chPath, &subErr)) {
+                if (!srtPath.isEmpty()) extras.append(".srt");
+                if (!chPath.isEmpty()) extras.append("chapters");
+            } else {
+                setBanner(tr("Exported MP3, but subtitle export failed: %1").arg(subErr), true);
+                emit exportCompleted(true, subErr);
+                return;
+            }
+        }
+        const QString msg = extras.isEmpty()
+            ? tr("Exported %1").arg(QFileInfo(outPath).fileName())
+            : tr("Exported %1 (+ %2)").arg(QFileInfo(outPath).fileName(), extras.join(", "));
         setBanner(msg, false);
         emit exportCompleted(true, msg);
     } else {
@@ -2495,6 +3179,18 @@ void Backend::runExportClips(const QString &dirPath) {
         emit exportCompleted(true, msg);
     } else {
         setBanner(tr("Clip export failed: %1").arg(err), true);
+        emit exportCompleted(false, err);
+    }
+}
+
+void Backend::runExportBySpeaker(const QString &dirPath) {
+    QString err;
+    if (exportBySpeakerSync(dirPath, m_pendingBitrate, m_pendingNormalize, &err)) {
+        const QString msg = tr("Exported speaker sections to %1").arg(dirPath);
+        setBanner(msg, false);
+        emit exportCompleted(true, msg);
+    } else {
+        setBanner(tr("Section export failed: %1").arg(err), true);
         emit exportCompleted(false, err);
     }
 }
@@ -2523,7 +3219,7 @@ bool Backend::synthesizeAllSync(QString *errorOut) {
             if (errorOut) *errorOut = tr("Could not create temporary text file.");
             return false;
         }
-        tmpText.write(lines[i].text.trimmed().toUtf8());
+        tmpText.write(effectiveSpokenText(lines[i].text.trimmed()).toUtf8());
         tmpText.close();
 
         QProcess proc;
@@ -2596,6 +3292,137 @@ bool Backend::exportClipsSync(const QString &dirPath, int bitrateKbps, QString *
         QFile::remove(dest);
         if (!QFile::copy(src, dest)) {
             if (errorOut) *errorOut = tr("Failed to copy clip to %1").arg(dest);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Backend::exportBySpeakerSync(const QString &dirPath, int bitrateKbps, bool normalize, QString *errorOut) {
+    if (!synthesizeAllSync(errorOut))
+        return false;
+    QDir().mkpath(dirPath);
+
+    struct Section {
+        QString speakerId;
+        QString speakerName;
+        QStringList clips;
+        QVector<int> pauses;
+    };
+    QVector<Section> sections;
+    for (const auto &line : m_lineModel.items()) {
+        if (line.text.trimmed().isEmpty())
+            continue;
+        const Speaker *sp = speakerById(line.speakerId);
+        const QString spId = sp ? sp->id : line.speakerId;
+        const QString spName = sp ? sp->name : QStringLiteral("Speaker");
+        if (sections.isEmpty() || sections.last().speakerId != spId)
+            sections.append({spId, spName, {}, {}});
+        sections.last().clips.append(clipPathForLine(line));
+        sections.last().pauses.append(line.pauseMs);
+    }
+
+    if (sections.isEmpty()) {
+        if (errorOut) *errorOut = tr("No non-empty lines to export.");
+        return false;
+    }
+
+    for (int i = 0; i < sections.size(); ++i) {
+        const auto &sec = sections.at(i);
+        const QString dest = QStringLiteral("%1/%2_%3.mp3")
+                                 .arg(dirPath)
+                                 .arg(i + 1, 2, 10, QChar('0'))
+                                 .arg(sanitizeFilePart(sec.speakerName));
+        if (!runFfmpegStitch(sec.clips, sec.pauses, dest, bitrateKbps, normalize, errorOut))
+            return false;
+    }
+    return true;
+}
+
+bool Backend::exportSubtitlesSync(const QString &srtPath, const QString &chaptersPath, QString *errorOut) {
+    if (srtPath.isEmpty() && chaptersPath.isEmpty())
+        return true;
+    if (!synthesizeAllSync(errorOut))
+        return false;
+
+    QStringList srtBlocks;
+    QStringList chapterLines;
+    qint64 cursorMs = 0;
+    int cueNum = 0;
+    QString prevSpeakerId;
+
+    auto &lines = m_lineModel.items();
+    int lastNonEmpty = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (!lines.at(i).text.trimmed().isEmpty())
+            lastNonEmpty = i;
+    }
+    if (lastNonEmpty < 0) {
+        if (errorOut) *errorOut = tr("No script lines to export subtitles for.");
+        return false;
+    }
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString text = lines[i].text.trimmed();
+        if (text.isEmpty())
+            continue;
+        const QString clipPath = clipPathForLine(lines[i]);
+        qint64 durMs = lines[i].durationMs;
+        if (durMs <= 0 && QFileInfo::exists(clipPath)) {
+            durMs = probeDurationMs(clipPath);
+            lines[i].durationMs = durMs;
+        }
+        if (durMs <= 0)
+            durMs = 1000;
+
+        const qint64 startMs = cursorMs;
+        const qint64 endMs = startMs + durMs;
+        ++cueNum;
+
+        const Speaker *sp = speakerById(lines[i].speakerId);
+        const QString spId = sp ? sp->id : lines[i].speakerId;
+        const QString spName = sp ? sp->name : QStringLiteral("Speaker");
+
+        srtBlocks.append(QStringLiteral("%1\n%2 --> %3\n%4\n")
+                             .arg(cueNum)
+                             .arg(formatSrtTimestamp(startMs), formatSrtTimestamp(endMs), text));
+
+        // Add chapter marker on speaker transitions or long-pause heading lines (>= 3s pause).
+        const bool isNewSection = (cueNum == 1) || (spId != prevSpeakerId) || (lines[i].pauseMs >= 3000);
+        if (isNewSection) {
+            QString label = (lines[i].pauseMs >= 3000 && text.size() <= 90)
+                ? text
+                : QStringLiteral("%1 — %2").arg(spName, text.left(60) + (text.size() > 60 ? QStringLiteral("…") : QString()));
+            label.replace('\n', ' ');
+            chapterLines.append(QStringLiteral("%1 %2").arg(formatChapterTimestamp(startMs), label));
+        }
+        prevSpeakerId = spId;
+
+        cursorMs = endMs + ((i < lastNonEmpty) ? qMax(0, lines[i].pauseMs) : 0);
+    }
+
+    if (!srtPath.isEmpty()) {
+        QSaveFile f(srtPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            if (errorOut) *errorOut = tr("Cannot write %1: %2").arg(srtPath, f.errorString());
+            return false;
+        }
+        f.write(srtBlocks.join('\n').toUtf8());
+        if (!f.commit()) {
+            if (errorOut) *errorOut = tr("Failed to commit %1").arg(srtPath);
+            return false;
+        }
+    }
+
+    if (!chaptersPath.isEmpty()) {
+        QSaveFile f(chaptersPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            if (errorOut) *errorOut = tr("Cannot write %1: %2").arg(chaptersPath, f.errorString());
+            return false;
+        }
+        f.write((chapterLines.join('\n') + '\n').toUtf8());
+        if (!f.commit()) {
+            if (errorOut) *errorOut = tr("Failed to commit %1").arg(chaptersPath);
             return false;
         }
     }

@@ -11,9 +11,11 @@ Dialog {
     title: qsTr("Export Audio")
     Material.roundedScale: theme.radius
 
-    property int exportMode: 0 // 0 = combined MP3, 1 = individual clips, 2 = both
+    property int exportMode: 0 // 0 = combined MP3, 1 = individual clips, 2 = both, 3 = one MP3 per speaker/section
     property int bitrateKbps: 192
     property bool normalizeLoudness: false
+    property bool exportSrt: false
+    property bool exportChapters: false
 
     background: Rectangle {
         color: theme.surfaceDialog
@@ -53,6 +55,12 @@ Dialog {
             text: qsTr("Both combined .mp3 and individual clips")
             onClicked: root.exportMode = 2
         }
+        RadioButton {
+            ButtonGroup.group: modeGroup
+            checked: root.exportMode === 3
+            text: qsTr("One .mp3 per speaker/section (e.g. 1 file per lecture)")
+            onClicked: root.exportMode = 3
+        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -82,6 +90,20 @@ Dialog {
             onToggled: root.normalizeLoudness = checked
         }
 
+        CheckBox {
+            visible: root.exportMode === 0 || root.exportMode === 2
+            text: qsTr("Also export synchronized subtitles (.srt)")
+            checked: root.exportSrt
+            onToggled: root.exportSrt = checked
+        }
+
+        CheckBox {
+            visible: root.exportMode === 0 || root.exportMode === 2
+            text: qsTr("Also export chapter timestamps (_chapters.txt)")
+            checked: root.exportChapters
+            onToggled: root.exportChapters = checked
+        }
+
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
@@ -102,11 +124,13 @@ Dialog {
                 onClicked: {
                     root.close()
                     if (root.exportMode === 0)
-                        backend.exportCombinedDialog(root.bitrateKbps, root.normalizeLoudness)
+                        backend.exportCombinedDialog(root.bitrateKbps, root.normalizeLoudness, root.exportSrt, root.exportChapters)
                     else if (root.exportMode === 1)
                         backend.exportClipsDialog(root.bitrateKbps)
+                    else if (root.exportMode === 2)
+                        backend.exportBothDialog(root.bitrateKbps, root.normalizeLoudness, root.exportSrt, root.exportChapters)
                     else
-                        backend.exportBothDialog(root.bitrateKbps, root.normalizeLoudness)
+                        backend.exportBySpeakerDialog(root.bitrateKbps, root.normalizeLoudness)
                 }
             }
         }

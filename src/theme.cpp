@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
@@ -78,9 +79,19 @@ QHash<QString, QString> parseTomlTokens(const QString &path) {
 
 } // namespace
 
-Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
+Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &modeFile)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+    if (!modeFile.isEmpty()) {
+        m_modeFile = modeFile;
+    } else if (directory.isEmpty()) {
+        QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        if (cacheDir.isEmpty())
+            cacheDir = QDir::homePath() + "/.cache/parlocue";
+        m_modeFile = cacheDir + "/theme_mode";
+    }
+    loadThemeMode();
+
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -143,6 +154,49 @@ QString Theme::accentForeground() const {
     return relativeLuminance(QColor(m_accent)) > 0.179 ? "black" : "white";
 }
 
+void Theme::loadThemeMode() {
+    if (m_modeFile.isEmpty())
+        return;
+    QFile f(m_modeFile);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QString val = QString::fromUtf8(f.readAll()).trimmed().toLower();
+    if (val == "auto" || val == "light" || val == "dark")
+        m_themeMode = val;
+}
+
+void Theme::saveThemeMode() const {
+    if (m_modeFile.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_modeFile).absolutePath());
+    QSaveFile f(m_modeFile);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(m_themeMode.toUtf8());
+        f.commit();
+    }
+}
+
+void Theme::setThemeMode(const QString &mode) {
+    const QString clean = mode.trimmed().toLower();
+    if (clean != "auto" && clean != "light" && clean != "dark")
+        return;
+    if (m_themeMode == clean)
+        return;
+    m_themeMode = clean;
+    saveThemeMode();
+    applyColorsToml(m_directory + "/theme/colors.toml");
+    emit changed();
+}
+
+void Theme::cycleThemeMode() {
+    if (m_themeMode == "auto")
+        setThemeMode("light");
+    else if (m_themeMode == "light")
+        setThemeMode("dark");
+    else
+        setThemeMode("auto");
+}
+
 bool Theme::applyColorsToml(const QString &path) {
     const auto tokens = path.isEmpty() ? QHash<QString, QString>() : parseTomlTokens(path);
 
@@ -153,47 +207,113 @@ bool Theme::applyColorsToml(const QString &path) {
     }();
     const QColor accentCol(newAccent);
 
-    // Warm Ristretto-latte light gradient so the workspace never sits on black,
-    // while keeping deep espresso ink and elevated light cards at high contrast.
-    const bool newIsDark = false;
-    const QColor newBgTop("#F5EFEA");
-    const QColor newBgMid("#E8DFDA");
-    const QColor newBgBottom("#DAD0C9");
+    const QString bgToken = tokens.value("background");
+    const bool hasBgToken = QRegularExpression(QStringLiteral("^#[0-9a-fA-F]{6}$")).match(bgToken).hasMatch();
+    const QColor omarchyBg = hasBgToken ? QColor(bgToken) : QColor("#1F1B1A");
 
-    const QColor safePrimary("#1E1717");
-    const QColor safeSecondary("#433737");
-    const QColor safeMuted("#5E5050");
-    const QColor safeDim("#685959");
+    bool omarchyIsDark = false;
+    const QString modeToken = tokens.value("mode").trimmed().toLower();
+    if (modeToken == "dark") {
+        omarchyIsDark = true;
+    } else if (modeToken == "light") {
+        omarchyIsDark = false;
+    } else if (hasBgToken) {
+        omarchyIsDark = relativeLuminance(omarchyBg) < 0.25;
+    }
 
-    const QColor newSurfaceBar = withAlpha(QColor("#EFE7E2"), 0.90);
-    const QColor newSurfaceCard = withAlpha(QColor("#FAF6F3"), 0.88);
-    const QColor newSurfaceCardSelected = withAlpha(QColor("#FFFFFF"), 0.96);
-    const QColor newSurfaceCardPlaying = withAlpha(mixColor(QColor("#FFFFFF"), accentCol, 0.11), 0.96);
-    const QColor newSurfaceInput("#FFFFFF");
-    const QColor newSurfaceDialog("#FAF6F3");
-    const QColor newSurfacePill("#ECE3DD");
+    const bool newIsDark = (m_themeMode == "dark")
+        ? true
+        : (m_themeMode == "light" ? false : omarchyIsDark);
 
-    const QColor newBorder("#D4C7BF");
-    const QColor newBorderStrong("#B5A59C");
-    const QColor newButtonBg("#E7DDD7");
-    const QColor newButtonHover("#DDD0C8");
-    const QColor newButtonDown("#D0C1B8");
-    const QColor newDisabledBg("#E2D9D3");
-    const QColor newDisabledFg("#6E6060");
+    QColor newBgTop, newBgMid, newBgBottom;
+    QColor safePrimary, safeSecondary, safeMuted, safeDim;
+    QColor newSurfaceBar, newSurfaceCard, newSurfaceCardSelected, newSurfaceCardPlaying;
+    QColor newSurfaceInput, newSurfaceDialog, newSurfacePill;
+    QColor newBorder, newBorderStrong, newButtonBg, newButtonHover, newButtonDown;
+    QColor newDisabledBg, newDisabledFg;
+    QColor newAccentControl, newAccentControlForeground, newAccentText;
+    QColor ok, err, newBannerOkBg, newBannerOkBorder, newBannerErrorBg, newBannerErrorBorder, newOverrideBg;
 
-    // Ensure accent controls (primary buttons, sliders, checkboxes, active borders)
-    // and accent labels both clear WCAG AA against light surfaces and white button text.
-    const QColor newAccentControl = ensureContrast(accentCol, QColor("#FFFFFF"), safePrimary, 4.8);
-    const QColor newAccentControlForeground("#FFFFFF");
-    const QColor newAccentText = ensureContrast(accentCol, newBgBottom, safePrimary, 5.0);
+    if (newIsDark) {
+        // High-contrast dark palette tinted smoothly from Omarchy's background when dark.
+        const QColor baseDark = (hasBgToken && relativeLuminance(omarchyBg) < 0.25)
+            ? omarchyBg : QColor("#211D1C");
+        newBgTop = mixColor(baseDark, QColor("#FFFFFF"), 0.05);
+        newBgMid = baseDark;
+        newBgBottom = mixColor(baseDark, QColor("#000000"), 0.16);
 
-    const QColor ok("#1B7A43");
-    const QColor err("#C2274B");
-    const QColor newBannerOkBg("#E3F2E9");
-    const QColor newBannerOkBorder("#8BC9A4");
-    const QColor newBannerErrorBg("#FCE8EC");
-    const QColor newBannerErrorBorder("#E59AA8");
-    const QColor newOverrideBg = mixColor(newSurfaceDialog, accentCol, 0.16);
+        safePrimary = QColor("#F5EFEA");
+        safeSecondary = QColor("#D5C9C2");
+        safeMuted = QColor("#A99B94");
+        safeDim = QColor("#8D7F78");
+
+        newSurfaceBar = withAlpha(mixColor(baseDark, QColor("#FFFFFF"), 0.07), 0.94);
+        newSurfaceCard = withAlpha(mixColor(baseDark, QColor("#FFFFFF"), 0.09), 0.92);
+        newSurfaceCardSelected = withAlpha(mixColor(baseDark, QColor("#FFFFFF"), 0.15), 0.97);
+        newSurfaceCardPlaying = withAlpha(mixColor(baseDark, accentCol, 0.22), 0.96);
+        newSurfaceInput = mixColor(baseDark, QColor("#000000"), 0.24);
+        newSurfaceDialog = mixColor(baseDark, QColor("#FFFFFF"), 0.08);
+        newSurfacePill = mixColor(baseDark, QColor("#FFFFFF"), 0.12);
+
+        newBorder = mixColor(baseDark, QColor("#FFFFFF"), 0.18);
+        newBorderStrong = mixColor(baseDark, QColor("#FFFFFF"), 0.30);
+        newButtonBg = mixColor(baseDark, QColor("#FFFFFF"), 0.14);
+        newButtonHover = mixColor(baseDark, QColor("#FFFFFF"), 0.21);
+        newButtonDown = mixColor(baseDark, QColor("#FFFFFF"), 0.28);
+        newDisabledBg = mixColor(baseDark, QColor("#FFFFFF"), 0.06);
+        newDisabledFg = QColor("#7E716B");
+
+        newAccentControl = ensureContrast(accentCol, newBgBottom, QColor("#FFFFFF"), 4.5);
+        newAccentControlForeground = relativeLuminance(newAccentControl) > 0.179
+            ? QColor("#181312") : QColor("#FFFFFF");
+        newAccentText = ensureContrast(accentCol, newSurfaceCard, QColor("#FFFFFF"), 4.8);
+
+        ok = QColor("#4ADE80");
+        err = QColor("#FB7185");
+        newBannerOkBg = mixColor(baseDark, ok, 0.18);
+        newBannerOkBorder = mixColor(baseDark, ok, 0.45);
+        newBannerErrorBg = mixColor(baseDark, err, 0.20);
+        newBannerErrorBorder = mixColor(baseDark, err, 0.50);
+        newOverrideBg = mixColor(newSurfaceCard, accentCol, 0.20);
+    } else {
+        // Warm Ristretto-latte light gradient with deep espresso ink and elevated light cards.
+        newBgTop = QColor("#F5EFEA");
+        newBgMid = QColor("#E8DFDA");
+        newBgBottom = QColor("#DAD0C9");
+
+        safePrimary = QColor("#1E1717");
+        safeSecondary = QColor("#433737");
+        safeMuted = QColor("#5E5050");
+        safeDim = QColor("#685959");
+
+        newSurfaceBar = withAlpha(QColor("#EFE7E2"), 0.90);
+        newSurfaceCard = withAlpha(QColor("#FAF6F3"), 0.88);
+        newSurfaceCardSelected = withAlpha(QColor("#FFFFFF"), 0.96);
+        newSurfaceCardPlaying = withAlpha(mixColor(QColor("#FFFFFF"), accentCol, 0.11), 0.96);
+        newSurfaceInput = QColor("#FFFFFF");
+        newSurfaceDialog = QColor("#FAF6F3");
+        newSurfacePill = QColor("#ECE3DD");
+
+        newBorder = QColor("#D4C7BF");
+        newBorderStrong = QColor("#B5A59C");
+        newButtonBg = QColor("#E7DDD7");
+        newButtonHover = QColor("#DDD0C8");
+        newButtonDown = QColor("#D0C1B8");
+        newDisabledBg = QColor("#E2D9D3");
+        newDisabledFg = QColor("#6E6060");
+
+        newAccentControl = ensureContrast(accentCol, QColor("#FFFFFF"), safePrimary, 4.8);
+        newAccentControlForeground = QColor("#FFFFFF");
+        newAccentText = ensureContrast(accentCol, newBgBottom, safePrimary, 5.0);
+
+        ok = QColor("#1B7A43");
+        err = QColor("#C2274B");
+        newBannerOkBg = QColor("#E3F2E9");
+        newBannerOkBorder = QColor("#8BC9A4");
+        newBannerErrorBg = QColor("#FCE8EC");
+        newBannerErrorBorder = QColor("#E59AA8");
+        newOverrideBg = mixColor(newSurfaceDialog, accentCol, 0.16);
+    }
 
     const bool dirty = (newAccent != m_accent) || (newIsDark != m_isDark)
         || (newAccentControl != m_accentControl)

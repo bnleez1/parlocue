@@ -25,6 +25,7 @@ struct Speaker {
     int pitch = 0;          // -50 to +50 (Hz)
     int defaultPauseMs = 600;
     QString color = "#FFD60A";
+    bool isAutoPool = false;
 };
 
 struct ScriptLine {
@@ -54,11 +55,24 @@ struct VoiceEntry {
     bool isFavorite = false;
 };
 
+struct PronunciationRule {
+    QString match;
+    QString replacement;
+    bool wholeWord = true;
+};
+
+struct VoiceMeta {
+    QString display;
+    QString locale;
+    QString gender;
+};
+
 struct ProjectSnapshot {
     QString title;
     int defaultPauseMs = 600;
     QVector<Speaker> speakers;
     QVector<ScriptLine> lines;
+    QVector<PronunciationRule> projectPronunciations;
 };
 
 class SpeakerModel : public QAbstractListModel {
@@ -72,7 +86,11 @@ public:
         RateRole,
         PitchRole,
         DefaultPauseMsRole,
-        ColorRole
+        ColorRole,
+        IsAutoPoolRole,
+        LocaleRole,
+        GenderRole,
+        LineCountRole
     };
 
     explicit SpeakerModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
@@ -82,7 +100,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setSpeakers(const QVector<Speaker> &speakers);
-    void setVoiceDisplayLookup(const QHash<QString, QString> &lookup);
+    void setVoiceMetaLookup(const QHash<QString, VoiceMeta> &lookup);
+    void setLineCounts(const QHash<QString, int> &counts);
     void notifyUpdated(int row);
 
     const QVector<Speaker> &items() const { return m_speakers; }
@@ -90,7 +109,8 @@ public:
 
 private:
     QVector<Speaker> m_speakers;
-    QHash<QString, QString> m_voiceDisplays;
+    QHash<QString, VoiceMeta> m_voiceMeta;
+    QHash<QString, int> m_lineCounts;
 };
 
 class ScriptLineModel : public QAbstractListModel {
@@ -212,8 +232,13 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap selectedLine READ selectedLine NOTIFY selectedLineChanged)
     Q_PROPERTY(int lineCount READ lineCount NOTIFY linesChanged)
     Q_PROPERTY(int wordCount READ wordCount NOTIFY linesChanged)
+    Q_PROPERTY(qint64 estimatedDurationMs READ estimatedDurationMs NOTIFY linesChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    Q_PROPERTY(QVariantList recentProjects READ recentProjects NOTIFY recentProjectsChanged)
+    Q_PROPERTY(QVariantList globalPronunciations READ globalPronunciations NOTIFY pronunciationsChanged)
+    Q_PROPERTY(QVariantList projectPronunciations READ projectPronunciations NOTIFY pronunciationsChanged)
+    Q_PROPERTY(int totalPronunciationCount READ totalPronunciationCount NOTIFY pronunciationsChanged)
 
     Q_PROPERTY(bool ttsAvailable READ ttsAvailable NOTIFY ttsStatusChanged)
     Q_PROPERTY(bool ttsChecking READ ttsChecking NOTIFY ttsStatusChanged)
@@ -256,8 +281,13 @@ public:
     void setSelectedLineIndex(int idx);
     int lineCount() const { return m_lineModel.items().size(); }
     int wordCount() const;
+    qint64 estimatedDurationMs() const;
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
+    QVariantList recentProjects() const;
+    QVariantList globalPronunciations() const;
+    QVariantList projectPronunciations() const;
+    int totalPronunciationCount() const { return m_globalPronunciations.size() + m_projectPronunciations.size(); }
 
     bool ttsAvailable() const { return m_ttsAvailable; }
     bool ttsChecking() const { return m_ttsChecking; }
@@ -296,6 +326,13 @@ public:
     Q_INVOKABLE void saveProject();
     Q_INVOKABLE bool loadFromFile(const QString &path, QString *errorOut = nullptr);
     Q_INVOKABLE bool saveToFile(const QString &path, QString *errorOut = nullptr);
+    Q_INVOKABLE void openDroppedFile(const QString &fileUrlOrPath);
+    Q_INVOKABLE void clearRecentProjects();
+
+    // Pronunciation dictionary
+    Q_INVOKABLE void addPronunciationRule(bool isProject, const QString &match,
+                                          const QString &replacement, bool wholeWord = true);
+    Q_INVOKABLE void removePronunciationRule(bool isProject, int index);
 
     // Script editing
     Q_INVOKABLE void addLine(int afterIndex = -1, const QString &speakerId = {}, const QString &text = {});
@@ -320,6 +357,7 @@ public:
     Q_INVOKABLE void setSpeakerRate(int index, int rate);
     Q_INVOKABLE void setSpeakerPitch(int index, int pitch);
     Q_INVOKABLE void setSpeakerDefaultPause(int index, int pauseMs);
+    Q_INVOKABLE void reassignSpeakerLines(const QString &fromSpeakerId, const QString &toSpeakerId);
     Q_INVOKABLE int speakerIndexForId(const QString &speakerId) const;
 
     // Voice catalog & sampling
@@ -339,31 +377,42 @@ public:
 
     // Playback & synthesis
     Q_INVOKABLE void playLine(int index);
+    Q_INVOKABLE void playFromLine(int startIndex);
     Q_INVOKABLE void playAll();
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void seekPlayback(qint64 positionMs);
     Q_INVOKABLE void cancelWork();
 
     // Export
-    Q_INVOKABLE void exportCombinedDialog(int bitrateKbps = 192, bool normalize = false);
+    Q_INVOKABLE void exportCombinedDialog(int bitrateKbps = 192, bool normalize = false,
+                                          bool exportSrt = false, bool exportChapters = false);
     Q_INVOKABLE void exportClipsDialog(int bitrateKbps = 192);
-    Q_INVOKABLE void exportBothDialog(int bitrateKbps = 192, bool normalize = false);
+    Q_INVOKABLE void exportBothDialog(int bitrateKbps = 192, bool normalize = false,
+                                      bool exportSrt = false, bool exportChapters = false);
+    Q_INVOKABLE void exportBySpeakerDialog(int bitrateKbps = 192, bool normalize = false);
 
     // TTS environment
     Q_INVOKABLE void checkEnvironment();
     Q_INVOKABLE void installTts();
 
     // Pure helpers used by CLI and unit tests
+    static constexpr int kExtraRandomizedSpeakers = 10;
     static QString formatRate(int ratePercent);
     static QString formatPitch(int pitchHz);
     static QString clipCacheKey(const QString &text, const QString &voice, int rate, int pitch);
     static QString sanitizeFilePart(const QString &name);
     static QString buildFfmpegFilterScript(const QVector<int> &pauseMsPerClip, bool normalize);
+    static QString applyPronunciations(const QString &text, const QVector<PronunciationRule> &rules);
+    static QString formatSrtTimestamp(qint64 ms);
+    static QString formatChapterTimestamp(qint64 ms);
     Q_INVOKABLE static QString formatDuration(qint64 ms);
 
+    QString effectiveSpokenText(const QString &text) const;
     QString clipPathForLine(const ScriptLine &line) const;
     bool exportCombinedSync(const QString &outputPath, int bitrateKbps, bool normalize, QString *errorOut);
     bool exportClipsSync(const QString &dirPath, int bitrateKbps, QString *errorOut);
+    bool exportBySpeakerSync(const QString &dirPath, int bitrateKbps, bool normalize, QString *errorOut);
+    bool exportSubtitlesSync(const QString &srtPath, const QString &chaptersPath, QString *errorOut);
     bool synthesizeAllSync(QString *errorOut);
     bool fetchVoicesSync(QString *errorOut);
 
@@ -374,6 +423,8 @@ signals:
     void selectedLineChanged();
     void linesChanged();
     void historyChanged();
+    void recentProjectsChanged();
+    void pronunciationsChanged();
     void ttsStatusChanged();
     void voicesChanged();
     void workChanged();
@@ -398,7 +449,8 @@ private:
         PlayAll,
         ExportCombined,
         ExportClips,
-        ExportBoth
+        ExportBoth,
+        ExportBySpeaker
     };
 
     struct PlaybackSegment {
@@ -414,6 +466,12 @@ private:
     void saveCachedVoices(const QJsonArray &arr);
     void loadFavorites();
     void saveFavorites();
+    void loadRecentProjects();
+    void saveRecentProjects();
+    void recordRecentProject(const QString &path);
+    void loadGlobalPronunciations();
+    void saveGlobalPronunciations();
+    void updateSpeakerLineCounts();
     void updateClipStatesFromCache();
     void pushUndoSnapshot();
     ProjectSnapshot captureSnapshot() const;
@@ -425,17 +483,23 @@ private:
     Speaker *mutableSpeakerById(const QString &id);
     QString pickVoiceForSpeakerName(const QString &name, int existingCount) const;
     QString pickRandomVoice(const QString &speakerName, const QSet<QString> &usedVoices,
-                            const QSet<QString> &usedLocales, const QString &avoidVoice = {}) const;
+                            const QSet<QString> &usedLocales, const QString &avoidVoice = {},
+                            const QSet<QString> &usedNameKeys = {}) const;
     QString voiceLocale(const QString &shortName) const;
+    QString speakerLabelForVoice(const QString &shortName) const;
+    QSet<QString> activeSpeakerIds(const QVector<Speaker> &speakers, const QVector<ScriptLine> &lines) const;
+    void ensureExtraRandomizedSpeakers(QVector<Speaker> &speakers, const QVector<ScriptLine> &lines,
+                                       bool refreshAutoPool);
     QString nextSpeakerColor(int index) const;
     QString newId(const QString &prefix);
 
     void startBatchSynthesis(const QVector<int> &lineIndices, PendingAction nextAction);
     void pumpSynthesisQueue();
     void finishBatchSynthesis();
-    void runStitchForPreview();
+    void runStitchForPreview(int startLineIndex = 0);
     void runExportCombined(const QString &outPath);
     void runExportClips(const QString &dirPath);
+    void runExportBySpeaker(const QString &dirPath);
     qint64 probeDurationMs(const QString &filePath) const;
     bool runFfmpegStitch(const QStringList &clipPaths, const QVector<int> &pausesMs,
                          const QString &outPath, int bitrateKbps, bool normalize, QString *errorOut) const;
@@ -483,10 +547,18 @@ private:
     PendingAction m_pendingAction = PendingAction::None;
     QString m_pendingCombinedPath;
     QString m_pendingClipsDir;
+    QString m_pendingBySpeakerDir;
     int m_pendingBitrate = 192;
     bool m_pendingNormalize = false;
+    bool m_pendingExportSrt = false;
+    bool m_pendingExportChapters = false;
+    int m_pendingPlayStartLine = 0;
     QString m_pendingSinglePlayKey;
     int m_pendingSinglePlayLine = -1;
+
+    QStringList m_recentProjects;
+    QVector<PronunciationRule> m_globalPronunciations;
+    QVector<PronunciationRule> m_projectPronunciations;
 
     QMediaPlayer *m_player = nullptr;
     QAudioOutput *m_audioOutput = nullptr;
