@@ -6,6 +6,7 @@ import asyncio
 import glob
 import json
 import os
+import re
 import sys
 
 
@@ -78,6 +79,89 @@ async def cmd_synthesize(edge_tts, text_file, voice, rate, pitch, out_path):
     raise last_exc
 
 
+def _heading_level_from_name(name):
+    if not name:
+        return 0
+    norm = re.sub(r"\s+", " ", name.strip()).lower()
+    if norm == "title":
+        return 1
+    if norm == "subtitle":
+        return 2
+    m = re.match(r"^heading\s*([1-6])$", norm)
+    if m:
+        return int(m.group(1))
+    return 0
+
+
+def _parse_docx_style_headings(zf, w_ns, ET):
+    levels = {}
+    if "word/styles.xml" not in zf.namelist():
+        return levels
+    styles_root = ET.fromstring(zf.read("word/styles.xml"))
+    style_tag = f"{{{w_ns}}}style"
+    style_id_attr = f"{{{w_ns}}}styleId"
+    type_attr = f"{{{w_ns}}}type"
+    name_tag = f"{{{w_ns}}}name"
+    ppr_tag = f"{{{w_ns}}}pPr"
+    outline_tag = f"{{{w_ns}}}outlineLvl"
+    val_attr = f"{{{w_ns}}}val"
+
+    for style in styles_root.iter(style_tag):
+        if style.attrib.get(type_attr, "paragraph") != "paragraph":
+            continue
+        sid = style.attrib.get(style_id_attr, "")
+        if not sid:
+            continue
+        lvl = 0
+        name_el = style.find(name_tag)
+        if name_el is not None:
+            lvl = _heading_level_from_name(name_el.attrib.get(val_attr, ""))
+        if lvl == 0:
+            ppr = style.find(ppr_tag)
+            if ppr is not None:
+                ol = ppr.find(outline_tag)
+                if ol is not None:
+                    try:
+                        raw_lvl = int(ol.attrib.get(val_attr, ""))
+                        if 0 <= raw_lvl <= 5:
+                            lvl = raw_lvl + 1
+                    except ValueError:
+                        pass
+        if lvl > 0:
+            levels[sid] = lvl
+    return levels
+
+
+def _paragraph_heading_level(p, w_ns, style_levels):
+    ppr_tag = f"{{{w_ns}}}pPr"
+    pstyle_tag = f"{{{w_ns}}}pStyle"
+    outline_tag = f"{{{w_ns}}}outlineLvl"
+    val_attr = f"{{{w_ns}}}val"
+
+    ppr = p.find(ppr_tag)
+    if ppr is None:
+        return 0
+
+    ol = ppr.find(outline_tag)
+    if ol is not None:
+        try:
+            raw_lvl = int(ol.attrib.get(val_attr, ""))
+            if 0 <= raw_lvl <= 5:
+                return raw_lvl + 1
+        except ValueError:
+            pass
+
+    pstyle = ppr.find(pstyle_tag)
+    if pstyle is not None:
+        sid = pstyle.attrib.get(val_attr, "")
+        if sid in style_levels:
+            return style_levels[sid]
+        lvl = _heading_level_from_name(sid)
+        if lvl > 0:
+            return lvl
+    return 0
+
+
 def cmd_extract_docx(path):
     import zipfile
     import xml.etree.ElementTree as ET
@@ -93,6 +177,7 @@ def cmd_extract_docx(path):
         if "word/document.xml" not in zf.namelist():
             raise ValueError("Invalid Word document: missing word/document.xml")
         xml_bytes = zf.read("word/document.xml")
+        style_levels = _parse_docx_style_headings(zf, w_ns, ET)
 
     root = ET.fromstring(xml_bytes)
     paragraphs = []
@@ -107,6 +192,9 @@ def cmd_extract_docx(path):
                 parts.append("\n")
         para = "".join(parts).strip()
         if para:
+            heading_lvl = _paragraph_heading_level(p, w_ns, style_levels)
+            if heading_lvl > 0 and not re.match(r"^#{1,6}\s+", para):
+                para = ("#" * heading_lvl) + " " + para
             paragraphs.append(para)
 
     sys.stdout.write("\n\n".join(paragraphs))

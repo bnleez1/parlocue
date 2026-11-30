@@ -21,6 +21,7 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool allowClose: false
+    property bool applySpeakerChangeToAll: true
     property int pendingActionAfterDiscard: 0 // 0=none, 1=quit, 2=new, 3=open
     property bool findVisible: false
     property string findQuery: ""
@@ -1014,6 +1015,8 @@ ApplicationWindow {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 speakerMenu.targetLineIndex = index
+                                                speakerMenu.targetSpeakerName = model.speakerName
+                                                speakerMenu.targetSpeakerClipCount = backend.lineCountForSpeaker(model.speakerId)
                                                 backend.selectedLineIndex = index
                                                 speakerMenu.open()
                                             }
@@ -1022,18 +1025,44 @@ ApplicationWindow {
                                         Menu {
                                             id: speakerMenu
                                             property int targetLineIndex: -1
+                                            property string targetSpeakerName: ""
+                                            property int targetSpeakerClipCount: 1
                                             Material.roundedScale: theme.radius
                                             Material.background: theme.surfaceDialog
                                             Material.foreground: theme.textPrimary
+
+                                            MenuItem {
+                                                visible: speakerMenu.targetSpeakerClipCount > 1
+                                                height: visible ? implicitHeight : 0
+                                                checkable: true
+                                                checked: win.applySpeakerChangeToAll
+                                                text: qsTr("Apply to all %1 clips of %2")
+                                                    .arg(speakerMenu.targetSpeakerClipCount)
+                                                    .arg(speakerMenu.targetSpeakerName)
+                                                onTriggered: {
+                                                    win.applySpeakerChangeToAll = checked
+                                                    Qt.callLater(function() { speakerMenu.open() })
+                                                }
+                                            }
+
+                                            MenuSeparator {
+                                                visible: speakerMenu.targetSpeakerClipCount > 1
+                                                height: visible ? implicitHeight : 0
+                                            }
+
                                             Instantiator {
                                                 model: backend.speakerModel
                                                 delegate: MenuItem {
                                                     text: model.voiceDisplay.indexOf(model.name + " (") === 0
                                                         ? model.voiceDisplay
                                                         : model.name + " (" + model.voiceDisplay + ")"
-                                                    onTriggered: backend.setLineSpeaker(speakerMenu.targetLineIndex, model.speakerId)
+                                                    onTriggered: backend.setLineSpeaker(
+                                                        speakerMenu.targetLineIndex,
+                                                        model.speakerId,
+                                                        speakerMenu.targetSpeakerClipCount > 1 && win.applySpeakerChangeToAll
+                                                    )
                                                 }
-                                                onObjectAdded: function(idx, obj) { speakerMenu.insertItem(idx, obj) }
+                                                onObjectAdded: function(idx, obj) { speakerMenu.insertItem(idx + 2, obj) }
                                                 onObjectRemoved: function(idx, obj) { speakerMenu.removeItem(obj) }
                                             }
                                         }

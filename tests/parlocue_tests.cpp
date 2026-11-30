@@ -72,6 +72,47 @@ private slots:
         QVERIFY(backend.wordCount() >= 20);
     }
 
+    void stripFormattingSymbolsOnScriptImport()
+    {
+        QCOMPARE(Backend::cleanScriptText("* Ah, good question."), QString("Ah, good question."));
+        QCOMPARE(Backend::cleanScriptText("**Bold**, *italic*, and ***both***!"),
+                 QString("Bold, italic, and both!"));
+        QCOMPARE(Backend::cleanScriptText(
+                     "### Section 1\n"
+                     "> - **Item:** `check` ~~old~~ _note_ ^2\n"
+                     "---\n"
+                     "• Step 1 -> Step 2 | #grammar 😊\n"
+                     "It's $19.99 (15% off) — well-known, item #1!"),
+                 QString("Section 1\n"
+                         "Item: check old note 2\n"
+                         "Step 1 Step 2 grammar\n"
+                         "It's $19.99 (15% off) — well-known, item #1!"));
+
+        QTemporaryDir cacheDir;
+        FakeFilePicker picker;
+        Backend backend(&picker, cacheDir.path(), "/nonexistent/python");
+
+        const QString dirtyScript =
+            "* **Student:** * Ah, good question.\n"
+            "[pause 1.5s]\n"
+            "- **Advisor:** Check [the syllabus](https://example.com/syllabus) #homework 😊.\n"
+            "---\n"
+            "> * Thanks!\n";
+
+        backend.importScriptText(dirtyScript, true, {}, true, false, true);
+        QCOMPARE(backend.lineCount(), 3);
+        QCOMPARE(backend.speakerModel()->rowCount(), 2 + Backend::kExtraRandomizedSpeakers); // Student + Advisor + 10 pool voices
+        QCOMPARE(backend.lineModel()->items().at(0).text, QString("Ah, good question."));
+        QCOMPARE(backend.lineModel()->items().at(0).pauseMs, 1500);
+        QCOMPARE(backend.lineModel()->items().at(1).text, QString("Check the syllabus homework."));
+        QCOMPARE(backend.lineModel()->items().at(2).text, QString("Thanks!"));
+
+        // When disabled, raw formatting symbols remain intact.
+        backend.importScriptText("* Ah, good question.", false, {}, true, false, false);
+        QCOMPARE(backend.lineCount(), 1);
+        QCOMPARE(backend.lineModel()->items().at(0).text, QString("* Ah, good question."));
+    }
+
     void randomizeVoicesAcrossDialectsAndImport()
     {
         QTemporaryDir cacheDir;
@@ -403,6 +444,81 @@ private slots:
         QVERIFY(errOut.contains("Unsupported"));
     }
 
+    void importMultiLectureDocxAssignsDistinctVoices()
+    {
+        QTemporaryDir dir;
+        QTemporaryDir cacheDir;
+        FakeFilePicker picker;
+        Backend backend(&picker, cacheDir.path(), "/nonexistent/python");
+
+        const QString docxPath = dir.filePath("lectures.docx");
+        const QString py = QStandardPaths::findExecutable("python3");
+        QVERIFY(!py.isEmpty());
+
+        QProcess zipProc;
+        zipProc.start(py, {
+            "-c",
+            "import sys, zipfile; "
+            "styles = '<?xml version=\"1.0\" encoding=\"UTF-8\"?>'"
+            "'<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">'"
+            "'<w:style w:type=\"paragraph\" w:styleId=\"CustomTitle\"><w:name w:val=\"Title\"/></w:style>'"
+            "'<w:style w:type=\"paragraph\" w:styleId=\"H1\"><w:name w:val=\"heading 1\"/></w:style>'"
+            "'</w:styles>'; "
+            "xml = '<?xml version=\"1.0\" encoding=\"UTF-8\"?>'"
+            "'<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">'"
+            "'<w:body>'"
+            "'<w:p><w:pPr><w:pStyle w:val=\"CustomTitle\"/></w:pPr><w:r><w:t>Listening Set</w:t></w:r></w:p>'"
+            "'<w:p><w:pPr><w:pStyle w:val=\"H1\"/></w:pPr><w:r><w:t>Circadian Rhythms and the Suprachiasmatic Nucleus</w:t></w:r></w:p>'"
+            "'<w:p><w:r><w:t>Good morning, everyone. Let us begin.</w:t></w:r></w:p>'"
+            "'<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Detecting Exoplanets: Radial Velocity and Transit Photometry</w:t></w:r></w:p>'"
+            "'<w:p><w:r><w:t>Imagine looking at a distant star.</w:t></w:r></w:p>'"
+            "'<w:p><w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr><w:r><w:t>Plate Tectonics and Subduction</w:t></w:r></w:p>'"
+            "'<w:p><w:r><w:t>Earth crust moves slowly over time.</w:t></w:r></w:p>'"
+            "'</w:body></w:document>'; "
+            "zf = zipfile.ZipFile(sys.argv[1], 'w'); "
+            "zf.writestr('word/styles.xml', styles); "
+            "zf.writestr('word/document.xml', xml); "
+            "zf.close()",
+            docxPath
+        });
+        QVERIFY(zipProc.waitForFinished(10000));
+        QCOMPARE(zipProc.exitCode(), 0);
+
+        QString extracted;
+        QString err;
+        QVERIFY(backend.extractDocumentText(docxPath, &extracted, &err));
+
+        const QVariantMap preview = backend.parseScriptPreview(extracted, true, {}, true);
+        QCOMPARE(preview.value("speakerCount").toInt(), 3);
+        QCOMPARE(preview.value("speakers").toStringList(),
+                 QStringList({"Lecture 1", "Lecture 2", "Lecture 3"}));
+        QCOMPARE(preview.value("lineCount").toInt(), 7);
+
+        backend.importScriptText(extracted, true, {}, true, true, true);
+        QCOMPARE(backend.lineCount(), 7);
+        // Full colon-containing heading must stay intact and not become a speaker name.
+        QCOMPARE(backend.lineModel()->items().at(3).text,
+                 QString("Detecting Exoplanets: Radial Velocity and Transit Photometry"));
+
+        const QString sp1 = backend.lineModel()->items().at(2).speakerId;
+        const QString sp2 = backend.lineModel()->items().at(4).speakerId;
+        const QString sp3 = backend.lineModel()->items().at(6).speakerId;
+        QVERIFY(sp1 != sp2 && sp2 != sp3 && sp1 != sp3);
+
+        QSet<QString> lectureVoices;
+        for (const auto &sp : backend.speakerModel()->items()) {
+            if (sp.id == sp1 || sp.id == sp2 || sp.id == sp3)
+                lectureVoices.insert(sp.voice);
+        }
+        QCOMPARE(lectureVoices.size(), 3);
+
+        // Single-heading script should keep the fallback speaker instead of creating Lecture 1.
+        Backend freshBackend(&picker, cacheDir.path(), "/nonexistent/python");
+        const QVariantMap singlePreview = freshBackend.parseScriptPreview("# Only One Lecture\nBody text here.", true, {}, true);
+        QCOMPARE(singlePreview.value("speakerCount").toInt(), 1);
+        QCOMPARE(singlePreview.value("speakers").toStringList(), QStringList({"Narrator"}));
+    }
+
     void randomizeVoicesRespectsNamesAndRolesGender()
     {
         QTemporaryDir cacheDir;
@@ -664,6 +780,70 @@ private slots:
         QVERIFY(pdf.size() > 10000);
         QVERIFY(pdf.open(QIODevice::ReadOnly));
         QCOMPARE(pdf.read(5), QByteArray("%PDF-"));
+    }
+
+    void reassignSpeakerOrVoiceUpdatesAllClipsOfSameSpeaker()
+    {
+        QTemporaryDir cacheDir;
+        QVERIFY(cacheDir.isValid());
+        Backend backend(nullptr, cacheDir.path());
+
+        const QString script =
+            "Alice: First clip of lecture one.\n"
+            "Alice: Second clip of lecture one.\n"
+            "Alice: Third clip of lecture one.\n"
+            "Bob: First clip of lecture two.\n";
+
+        backend.importScriptText(script, true, {}, true, false);
+        QCOMPARE(backend.lineModel()->rowCount(), 4);
+
+        const QString s1Id = backend.lineModel()->items().at(0).speakerId;
+        const QString s2Id = backend.lineModel()->items().at(3).speakerId;
+        QVERIFY(s1Id != s2Id);
+        QCOMPARE(backend.lineCountForSpeaker(s1Id), 3);
+        QCOMPARE(backend.lineCountForSpeaker(s2Id), 1);
+
+        // Changing speaker voice updates all clips of that speaker and refreshes trailing (Voice) suffix.
+        const int s1Idx = backend.speakerIndexForId(s1Id);
+        QVERIFY(s1Idx >= 0);
+        backend.setSpeakerName(s1Idx, "Lecture 1 (Guy)");
+        backend.setSpeakerVoice(s1Idx, "en-US-GuyNeural");
+        QCOMPARE(backend.speakerModel()->items().at(s1Idx).name, QString("Lecture 1 (Guy)"));
+
+        QSignalSpy spy(backend.lineModel(), &QAbstractItemModel::dataChanged);
+        backend.setSpeakerVoice(s1Idx, "en-US-BrianNeural");
+        QVERIFY(spy.count() >= 1);
+        QCOMPARE(backend.speakerModel()->items().at(s1Idx).voice, QString("en-US-BrianNeural"));
+        QCOMPARE(backend.speakerModel()->items().at(s1Idx).name, QString("Lecture 1 (Brian)"));
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(backend.lineModel()->data(backend.lineModel()->index(i), ScriptLineModel::SpeakerVoiceRole).toString(),
+                     QString("en-US-BrianNeural"));
+            QCOMPARE(backend.lineModel()->data(backend.lineModel()->index(i), ScriptLineModel::SpeakerVoiceDisplayRole).toString(),
+                     QString("Brian"));
+        }
+
+        // Adding a speaker without a custom name uses "Lecture N (<Voice>)" consistently.
+        backend.addSpeaker();
+        const Speaker added = backend.speakerModel()->items().last();
+        QVERIFY(added.name.startsWith(QString("Lecture %1 (").arg(backend.speakerModel()->items().size())));
+        const QString s3Id = added.id;
+        backend.setLineSpeaker(0, s3Id, /*applyToAllOfSameSpeaker=*/true);
+        QCOMPARE(backend.lineCountForSpeaker(s1Id), 0);
+        QCOMPARE(backend.lineCountForSpeaker(s3Id), 3);
+        QCOMPARE(backend.lineModel()->items().at(0).speakerId, s3Id);
+        QCOMPARE(backend.lineModel()->items().at(1).speakerId, s3Id);
+        QCOMPARE(backend.lineModel()->items().at(2).speakerId, s3Id);
+        QCOMPARE(backend.lineModel()->items().at(3).speakerId, s2Id);
+
+        // Undo restores all 3 clips back to s1 in one step.
+        backend.undo();
+        QCOMPARE(backend.lineCountForSpeaker(s1Id), 3);
+        QCOMPARE(backend.lineCountForSpeaker(s3Id), 0);
+
+        // Single-line reassignment still works when applyToAllOfSameSpeaker is false.
+        backend.setLineSpeaker(0, s3Id, /*applyToAllOfSameSpeaker=*/false);
+        QCOMPARE(backend.lineCountForSpeaker(s3Id), 1);
+        QCOMPARE(backend.lineCountForSpeaker(s1Id), 2);
     }
 
 private:

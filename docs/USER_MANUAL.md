@@ -142,6 +142,7 @@ Drag any `.parlocue`, `.recite`, `.txt`, `.md`, `.docx`, `.doc`, or `.pdf` file 
 ### Import Options
 - **Auto-detect speakers (`Name: text`)**: Automatically creates speakers and maps lines.
 - **Default speaker**: Speaker used for lines without a prefix (or all lines if auto-detect is off).
+- **Remove asterisks and formatting symbols**: Automatically strips asterisks (`*`, `**`), Markdown headings/bullets/blockquotes (`#`, `- `, `>`), backticks, underscores, tildes, and other interfering symbols so TTS does not read punctuation names aloud (on by default).
 - **Replace current script**: Checked replaces the timeline cleanly with the imported script (plus 10 fresh randomized pool voices); unchecked appends lines (`Append Lines`).
 - **Randomize voices (varied accents)**: Assigns distinct English neural voices across different dialects, respecting gender hints in names and roles (e.g., `Man`, `Woman`, `Waitress`, `Waitor`, `Grandpa`, `Chloe`, `Lucas`, `Daniel`, `Mia`).
 
