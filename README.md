@@ -64,7 +64,7 @@ cd parlocue
 
 Launch the desktop application from your app launcher or terminal (`parlocue`), or run the built binary directly (`./build/parlocue`).
 
-See the full **[User Manual](docs/USER_MANUAL.md)** (or download the **[PDF version](docs/ParloCue_User_Manual.pdf)**, also accessible in-app via the **Manual** toolbar button) for a step-by-step guide to script formatting, the randomized voice pool, pronunciation rules, speaker/voice controls, line overrides, MP3/subtitle exporting, and troubleshooting.
+See the full **[ParloCue User Manual (PDF)](docs/ParloCue_User_Manual.pdf)** (also accessible in-app via the **Manual** toolbar button) for a step-by-step guide to script formatting, the randomized voice pool, pronunciation rules, speaker/voice controls, line overrides, MP3/subtitle exporting, and troubleshooting.
 
 ### Keyboard Shortcuts
 
