@@ -1023,6 +1023,92 @@ QString Backend::sanitizeFilePart(const QString &name) {
     return clean.isEmpty() ? QStringLiteral("Speaker") : clean;
 }
 
+QString Backend::cleanScriptText(const QString &text) {
+    const QStringList inputLines = text.split(QRegularExpression("\r?\n"));
+    QStringList cleanedLines;
+    cleanedLines.reserve(inputLines.size());
+
+    static const QRegularExpression fenceRe(R"(^\s*(?:`{3,}|~{3,})[A-Za-z0-9_-]*\s*$)");
+    static const QRegularExpression hrRe(R"(^\s*[-*_~=]{3,}\s*$)");
+    static const QRegularExpression tableSepRe(R"(^\s*\|?[\s:|-]+\|[\s:|-]*$)");
+    static const QRegularExpression mdLinkRe(R"(\[([^\]]+)\]\([^)\s]+\))");
+    static const QRegularExpression blockquoteRe(R"(^\s*(?:>\s*)+)");
+    static const QRegularExpression headingRe(R"(^\s*#{1,6}\s+)");
+    static const QRegularExpression bulletRe(
+        R"(^\s*(?:[-*+•◦▪▫‣⁃∙●○■□◆◇★☆✓✔✗✘✕✖►▸▹▶◀➤➢➣]+)\s+)");
+    static const QRegularExpression arrowRe(R"(<--+>|<->|<==>|==>|-->|->|<-|<--|=>|<=)");
+    static const QRegularExpression innerUnderscoreRe(R"((?<=\w)_(?=\w))");
+    static const QRegularExpression nonNumericHashRe(R"(#(?!\d))");
+    static const QRegularExpression multiSpaceRe(R"([ \t]{2,})");
+    static const QRegularExpression spaceBeforePunctRe(R"([ \t]+([,.;:!?](?:\s|$)))");
+
+    for (QString line : inputLines) {
+        if (fenceRe.match(line).hasMatch() || hrRe.match(line).hasMatch() || tableSepRe.match(line).hasMatch())
+            continue;
+
+        line.replace(mdLinkRe, QStringLiteral(R"(\1)"));
+
+        // Strip leading blockquote, heading, and list bullet markers (including nested combinations).
+        QString prev;
+        do {
+            prev = line;
+            line.remove(blockquoteRe);
+            line.remove(headingRe);
+            line.remove(bulletRe);
+        } while (line != prev);
+
+        line.replace(arrowRe, QStringLiteral(" "));
+        line.replace(innerUnderscoreRe, QStringLiteral(" "));
+        line.remove(nonNumericHashRe);
+
+        QString out;
+        out.reserve(line.size());
+        for (int i = 0; i < line.size(); ++i) {
+            const QChar ch = line.at(i);
+            uint cp = ch.unicode();
+            if (ch.isHighSurrogate() && i + 1 < line.size() && line.at(i + 1).isLowSurrogate()) {
+                cp = QChar::surrogateToUcs4(ch, line.at(i + 1));
+                ++i;
+            }
+
+            if (cp == '*' || cp == '_' || cp == '`' || cp == '~' || cp == '^'
+                || cp == '\\' || cp == '<' || cp == '>' || cp == '{' || cp == '}') {
+                continue;
+            }
+            if (cp == '|') {
+                out.append(QLatin1Char(' '));
+                continue;
+            }
+            // Strip bullets, arrows, variation selectors, and zero-width formatters.
+            if (cp == 0x2022 || cp == 0x2023 || cp == 0x2043 || cp == 0x2219 || cp == 0x25E6
+                || cp == 0x2190 || cp == 0x2191 || cp == 0x2192 || cp == 0x2193
+                || cp == 0x2194 || cp == 0x21D0 || cp == 0x21D2
+                || cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF
+                || cp == 0xFE0E || cp == 0xFE0F || cp == 0x00AD) {
+                continue;
+            }
+            const QChar::Category cat = QChar::category(cp);
+            if (cat == QChar::Symbol_Other || cat == QChar::Symbol_Modifier)
+                continue;
+
+            if (cp <= 0xFFFF) {
+                out.append(QChar(static_cast<ushort>(cp)));
+            } else {
+                out.append(QChar::highSurrogate(cp));
+                out.append(QChar::lowSurrogate(cp));
+            }
+        }
+
+        out.replace(multiSpaceRe, QStringLiteral(" "));
+        out.replace(spaceBeforePunctRe, QStringLiteral(R"(\1)"));
+        out = out.trimmed();
+        if (!out.isEmpty())
+            cleanedLines.append(out);
+    }
+
+    return cleanedLines.join(QLatin1Char('\n'));
+}
+
 QString Backend::buildFfmpegFilterScript(const QVector<int> &pauseMsPerClip, bool normalize) {
     if (pauseMsPerClip.isEmpty())
         return {};
@@ -2001,12 +2087,23 @@ void Backend::commitLineText(int index, const QString &text) {
     setLineText(index, text);
 }
 
-void Backend::setLineSpeaker(int index, const QString &speakerId) {
+void Backend::setLineSpeaker(int index, const QString &speakerId, bool applyToAllOfSameSpeaker) {
     auto &lines = m_lineModel.items();
     if (index < 0 || index >= lines.size()) return;
-    if (lines[index].speakerId == speakerId) return;
+    const QString oldSpeakerId = lines[index].speakerId;
+    if (oldSpeakerId == speakerId) return;
     pushUndoSnapshot();
-    lines[index].speakerId = speakerId;
+    if (applyToAllOfSameSpeaker) {
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines[i].speakerId == oldSpeakerId) {
+                lines[i].speakerId = speakerId;
+                m_lineModel.notifyUpdated(i);
+            }
+        }
+    } else {
+        lines[index].speakerId = speakerId;
+        m_lineModel.notifyUpdated(index);
+    }
     bool speakerListChanged = false;
     auto speakers = m_speakerModel.items();
     for (auto &s : speakers) {
@@ -2022,11 +2119,19 @@ void Backend::setLineSpeaker(int index, const QString &speakerId) {
         m_speakerModel.setSpeakers(speakers);
         m_lineModel.setSpeakers(&m_speakerModel.items());
     }
-    m_lineModel.notifyUpdated(index);
     updateSpeakerLineCounts();
     updateClipStatesFromCache();
     markDirty();
     emit linesChanged();
+}
+
+int Backend::lineCountForSpeaker(const QString &speakerId) const {
+    int count = 0;
+    for (const auto &line : m_lineModel.items()) {
+        if (line.speakerId == speakerId)
+            ++count;
+    }
+    return count;
 }
 
 void Backend::cycleLineSpeaker(int index) {
@@ -2097,10 +2202,19 @@ void Backend::addSpeaker(const QString &name) {
     auto speakers = m_speakerModel.items();
     Speaker sp;
     sp.id = newId("s");
-    sp.name = name.trimmed().isEmpty()
-        ? tr("Speaker %1").arg(speakers.size() + 1)
-        : name.trimmed();
-    sp.voice = pickVoiceForSpeakerName(sp.name, speakers.size());
+    const QString trimmedName = name.trimmed();
+    const QString baseName = trimmedName.isEmpty()
+        ? tr("Lecture %1").arg(speakers.size() + 1)
+        : trimmedName;
+    sp.voice = pickVoiceForSpeakerName(baseName, speakers.size());
+    if (trimmedName.isEmpty()) {
+        const QString voiceDisp = cleanDisplayName(sp.voice, {});
+        sp.name = voiceDisp.isEmpty()
+            ? baseName
+            : QStringLiteral("%1 (%2)").arg(baseName, voiceDisp);
+    } else {
+        sp.name = trimmedName;
+    }
     sp.defaultPauseMs = m_defaultPauseMs;
     sp.color = nextSpeakerColor(speakers.size());
     speakers.append(sp);
@@ -2203,6 +2317,13 @@ void Backend::setSpeakerVoice(int index, const QString &shortName) {
     if (index < 0 || index >= speakers.size() || shortName.isEmpty()) return;
     if (speakers[index].voice == shortName) return;
     pushUndoSnapshot();
+    const QString oldDisplay = cleanDisplayName(speakers[index].voice, {});
+    const QString newDisplay = cleanDisplayName(shortName, {});
+    const QString oldSuffix = QStringLiteral(" (%1)").arg(oldDisplay);
+    if (!oldDisplay.isEmpty() && !newDisplay.isEmpty() && speakers[index].name.endsWith(oldSuffix)) {
+        speakers[index].name = speakers[index].name.left(speakers[index].name.size() - oldSuffix.size())
+                               + QStringLiteral(" (%1)").arg(newDisplay);
+    }
     speakers[index].voice = shortName;
     speakers[index].isAutoPool = false;
     m_speakerModel.notifyUpdated(index);
@@ -2245,7 +2366,14 @@ void Backend::randomizeSpeakerVoices() {
             continue;
         if (!allEnglishLocales.isEmpty() && usedLocales.size() >= allEnglishLocales.size())
             usedLocales.clear();
+        const QString oldDisplay = cleanDisplayName(sp.voice, {});
         sp.voice = pickRandomVoice(sp.name, usedVoices, usedLocales, sp.voice);
+        const QString newDisplay = cleanDisplayName(sp.voice, {});
+        const QString oldSuffix = QStringLiteral(" (%1)").arg(oldDisplay);
+        if (!oldDisplay.isEmpty() && !newDisplay.isEmpty() && sp.name.endsWith(oldSuffix)) {
+            sp.name = sp.name.left(sp.name.size() - oldSuffix.size())
+                      + QStringLiteral(" (%1)").arg(newDisplay);
+        }
         usedVoices.insert(sp.voice);
         const QString loc = voiceLocale(sp.voice);
         if (!loc.isEmpty())
@@ -2325,7 +2453,8 @@ void Backend::setSpeakerDefaultPause(int index, int pauseMs) {
 // ---------------- Script Parser / Import ----------------
 
 QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeakers,
-                                        const QString &fallbackSpeakerId) const {
+                                        const QString &fallbackSpeakerId,
+                                        bool stripSymbols) const {
     const QStringList rawLines = rawText.split(QRegularExpression("\r?\n"));
 
     struct ParsedLine {
@@ -2346,6 +2475,11 @@ QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeak
 
     QString currentSpeaker = fallbackName;
     QString currentPara;
+    const QString firstHeadingPlaceholder = QStringLiteral("\x01__parlocue_lecture_1__");
+    int headingSectionCount = 0;
+    bool hadIntroBeforeHeading = false;
+    bool sawContentSinceLastHeading = false;
+    static const QRegularExpression mdHeadingLineRe(R"(^\s*#{1,6}\s+(.+)$)");
 
     auto flushPara = [&]() {
         const QString cleaned = currentPara.trimmed();
@@ -2358,7 +2492,7 @@ QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeak
     };
 
     for (const QString &rawLine : rawLines) {
-        const QString trimmed = rawLine.trimmed();
+        QString trimmed = rawLine.trimmed();
         if (trimmed.isEmpty()) {
             flushPara();
             continue;
@@ -2371,6 +2505,62 @@ QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeak
                 parsed.last().pauseMs = pauseTag;
             continue;
         }
+
+        const auto headingMatch = mdHeadingLineRe.match(trimmed);
+        if (headingMatch.hasMatch()) {
+            QString headingText = headingMatch.captured(1).trimmed();
+            if (stripSymbols)
+                headingText = cleanScriptText(headingText);
+            if (headingText.isEmpty()) {
+                flushPara();
+                continue;
+            }
+            const int headingPauseTag = parsePauseTagMs(headingText);
+            if (headingPauseTag >= 0) {
+                flushPara();
+                if (!parsed.isEmpty())
+                    parsed.last().pauseMs = headingPauseTag;
+                continue;
+            }
+
+            flushPara();
+            if (detectSpeakers) {
+                if (headingSectionCount == 0) {
+                    if (parsed.isEmpty()) {
+                        headingSectionCount = 1;
+                        currentSpeaker = firstHeadingPlaceholder;
+                    } else {
+                        hadIntroBeforeHeading = true;
+                        headingSectionCount = 1;
+                        currentSpeaker = QStringLiteral("Lecture 1");
+                    }
+                } else if (sawContentSinceLastHeading) {
+                    ++headingSectionCount;
+                    currentSpeaker = QStringLiteral("Lecture %1").arg(headingSectionCount);
+                }
+                sawContentSinceLastHeading = false;
+            }
+            currentPara = headingText;
+            flushPara();
+            continue;
+        }
+
+        if (stripSymbols) {
+            trimmed = cleanScriptText(trimmed);
+            if (trimmed.isEmpty()) {
+                flushPara();
+                continue;
+            }
+            const int cleanedPauseTag = parsePauseTagMs(trimmed);
+            if (cleanedPauseTag >= 0) {
+                flushPara();
+                if (!parsed.isEmpty())
+                    parsed.last().pauseMs = cleanedPauseTag;
+                continue;
+            }
+        }
+
+        sawContentSinceLastHeading = true;
 
         if (detectSpeakers) {
             const auto spMatch = matchSpeakerPrefix(trimmed);
@@ -2387,6 +2577,21 @@ QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeak
         currentPara += trimmed;
     }
     flushPara();
+
+    if (headingSectionCount > 0) {
+        const QString resolvedFirst = (headingSectionCount >= 2 || hadIntroBeforeHeading)
+            ? QStringLiteral("Lecture 1")
+            : fallbackName;
+        for (auto &p : parsed) {
+            if (p.speakerName == firstHeadingPlaceholder)
+                p.speakerName = resolvedFirst;
+        }
+        detectedNames.clear();
+        for (const auto &p : parsed) {
+            if (!detectedNames.contains(p.speakerName, Qt::CaseInsensitive))
+                detectedNames.append(p.speakerName);
+        }
+    }
 
     QVariantList lineList;
     for (const auto &p : parsed) {
@@ -2407,8 +2612,8 @@ QVariantMap Backend::parseScriptPreview(const QString &rawText, bool detectSpeak
 
 void Backend::importScriptText(const QString &rawText, bool detectSpeakers,
                                const QString &fallbackSpeakerId, bool replaceExisting,
-                               bool randomizeVoices) {
-    const QVariantMap preview = parseScriptPreview(rawText, detectSpeakers, fallbackSpeakerId);
+                               bool randomizeVoices, bool stripSymbols) {
+    const QVariantMap preview = parseScriptPreview(rawText, detectSpeakers, fallbackSpeakerId, stripSymbols);
     const QVariantList parsedLines = preview.value("lines").toList();
     if (parsedLines.isEmpty())
         return;

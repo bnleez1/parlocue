@@ -44,6 +44,7 @@
   "Paste or Import Script": "Indsæt eller importer manuskript",
   "Auto-detect speakers (Name: text)": "Registrer talere automatisk (Navn: tekst)",
   "Default speaker:": "Standardtaler:",
+  "Remove asterisks and formatting symbols": "Fjern asterisker og formateringssymboler",
   "Replace current script": "Erstat nuværende manuskript",
   "Import Script": "Importer manuskript",
   "Append Lines": "Tilføj linjer",
@@ -64,5 +65,6 @@
   "Export…": "Eksporter…",
   "Keyboard Shortcuts": "Tastaturgenveje",
   "Untitled Script": "Unavngivet manuskript",
-  "Narrator": "Fortæller"
+  "Narrator": "Fortæller",
+  "Apply to all %1 clips of %2": "Anvend på alle %1 klip fra %2"
 }

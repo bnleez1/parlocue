@@ -15,6 +15,7 @@ Dialog {
     property bool detectSpeakers: true
     property bool replaceExisting: true
     property bool randomizeVoices: false
+    property bool stripSymbols: true
     property string initialText: ""
     property var previewData: ({ lineCount: 0, speakerCount: 0, speakers: [] })
 
@@ -28,7 +29,7 @@ Dialog {
         const spId = backend.speakerModel.rowCount() > idx
             ? backend.speakerModel.data(backend.speakerModel.index(idx, 0), Qt.UserRole + 1)
             : ""
-        previewData = backend.parseScriptPreview(scriptInput.text, detectSpeakers, spId)
+        previewData = backend.parseScriptPreview(scriptInput.text, detectSpeakers, spId, stripSymbols)
     }
 
     onOpened: {
@@ -133,16 +134,15 @@ Dialog {
             }
         }
 
-        RowLayout {
+        Item {
             Layout.fillWidth: true
-            spacing: 12
+            Layout.preferredHeight: 30
 
             Rectangle {
                 color: theme.surfacePill
                 radius: Math.min(4, theme.radius)
-                Layout.fillWidth: true
-                Layout.preferredWidth: 100
-                Layout.preferredHeight: 30
+                height: 30
+                width: Math.min(previewLabel.implicitWidth + 20, parent.width)
                 clip: true
 
                 Label {
@@ -163,23 +163,37 @@ Dialog {
                         : qsTr("Paste script text above to preview")
                 }
             }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 12
+
+            CheckBox {
+                text: qsTr("Remove asterisks and formatting symbols")
+                checked: root.stripSymbols
+                onToggled: {
+                    root.stripSymbols = checked
+                    root.refreshPreview()
+                }
+            }
 
             CheckBox {
                 text: qsTr("Replace current script")
                 checked: root.replaceExisting
                 onToggled: root.replaceExisting = checked
             }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
 
             CheckBox {
                 text: qsTr("Randomize voices (varied accents)")
                 checked: root.randomizeVoices
                 onToggled: root.randomizeVoices = checked
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
 
             Item { Layout.fillWidth: true }
 
@@ -200,7 +214,7 @@ Dialog {
                     const spId = backend.speakerModel.rowCount() > idx
                         ? backend.speakerModel.data(backend.speakerModel.index(idx, 0), Qt.UserRole + 1)
                         : ""
-                    backend.importScriptText(scriptInput.text, root.detectSpeakers, spId, root.replaceExisting, root.randomizeVoices)
+                    backend.importScriptText(scriptInput.text, root.detectSpeakers, spId, root.replaceExisting, root.randomizeVoices, root.stripSymbols)
                     root.close()
                 }
             }

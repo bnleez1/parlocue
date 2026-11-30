@@ -6,8 +6,8 @@ import QtQuick.Layouts
 Dialog {
     id: root
     anchors.centerIn: Overlay.overlay
-    width: Math.min(720, parent ? parent.width - 48 : 720)
-    height: Math.min(600, parent ? parent.height - 48 : 600)
+    width: Math.min(760, parent ? parent.width - 48 : 760)
+    height: Math.min(620, parent ? parent.height - 48 : 620)
     modal: true
     title: qsTr("Choose Neural Voice")
     Material.roundedScale: theme.radius
@@ -29,6 +29,7 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
+        width: root.availableWidth
         spacing: 12
 
         RowLayout {
@@ -53,50 +54,66 @@ Dialog {
             }
         }
 
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
             spacing: 8
 
-            Repeater {
-                model: [
-                    { label: qsTr("English"), val: "en" },
-                    { label: "en-US", val: "en-US" },
-                    { label: "en-GB", val: "en-GB" },
-                    { label: "en-AU", val: "en-AU" },
-                    { label: qsTr("All Languages"), val: "all" }
-                ]
-                delegate: Button {
-                    text: modelData.label
-                    flat: backend.voiceModel.localeFilter !== modelData.val
-                    highlighted: backend.voiceModel.localeFilter === modelData.val
-                    font.pixelSize: 12
-                    Material.roundedScale: Math.min(4, theme.radius)
-                    onClicked: backend.voiceModel.localeFilter = modelData.val
+            Row {
+                spacing: 4
+                Repeater {
+                    model: [
+                        { label: qsTr("English"), val: "en" },
+                        { label: "en-US", val: "en-US" },
+                        { label: "en-GB", val: "en-GB" },
+                        { label: "en-AU", val: "en-AU" },
+                        { label: qsTr("All Languages"), val: "all" }
+                    ]
+                    delegate: Button {
+                        text: modelData.label
+                        flat: backend.voiceModel.localeFilter !== modelData.val
+                        highlighted: backend.voiceModel.localeFilter === modelData.val
+                        font.pixelSize: 12
+                        implicitHeight: 32
+                        leftPadding: 10
+                        rightPadding: 10
+                        topInset: 0
+                        bottomInset: 0
+                        Material.roundedScale: Math.min(4, theme.radius)
+                        onClicked: backend.voiceModel.localeFilter = modelData.val
+                    }
                 }
             }
 
-            Item { Layout.fillWidth: true }
-
-            Repeater {
-                model: [
-                    { label: qsTr("All"), val: "" },
-                    { label: qsTr("Female"), val: "Female" },
-                    { label: qsTr("Male"), val: "Male" }
-                ]
-                delegate: Button {
-                    text: modelData.label
-                    flat: backend.voiceModel.genderFilter !== modelData.val
-                    highlighted: backend.voiceModel.genderFilter === modelData.val
-                    font.pixelSize: 12
-                    Material.roundedScale: Math.min(4, theme.radius)
-                    onClicked: backend.voiceModel.genderFilter = modelData.val
+            Row {
+                spacing: 4
+                Repeater {
+                    model: [
+                        { label: qsTr("All"), val: "" },
+                        { label: qsTr("Female"), val: "Female" },
+                        { label: qsTr("Male"), val: "Male" }
+                    ]
+                    delegate: Button {
+                        text: modelData.label
+                        flat: backend.voiceModel.genderFilter !== modelData.val
+                        highlighted: backend.voiceModel.genderFilter === modelData.val
+                        font.pixelSize: 12
+                        implicitHeight: 32
+                        leftPadding: 10
+                        rightPadding: 10
+                        topInset: 0
+                        bottomInset: 0
+                        Material.roundedScale: Math.min(4, theme.radius)
+                        onClicked: backend.voiceModel.genderFilter = modelData.val
+                    }
                 }
-            }
 
-            CheckBox {
-                text: qsTr("Favorites")
-                checked: backend.voiceModel.favoritesOnly
-                onToggled: backend.voiceModel.favoritesOnly = checked
+                CheckBox {
+                    text: qsTr("Favorites")
+                    font.pixelSize: 12
+                    implicitHeight: 32
+                    checked: backend.voiceModel.favoritesOnly
+                    onToggled: backend.voiceModel.favoritesOnly = checked
+                }
             }
         }
 
@@ -108,10 +125,13 @@ Dialog {
             spacing: 6
             model: backend.voiceModel
 
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar {
+                id: voiceScrollBar
+                policy: ScrollBar.AsNeeded
+            }
 
             delegate: Rectangle {
-                width: voiceList.width - 10
+                width: voiceList.width - (voiceScrollBar.visible ? 12 : 0)
                 height: 60
                 radius: Math.min(4, theme.radius)
                 color: model.shortName === root.currentVoice ? theme.surfaceCardSelected : theme.surfaceCard

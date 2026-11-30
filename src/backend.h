@@ -342,7 +342,8 @@ public:
     Q_INVOKABLE void moveLine(int fromIndex, int toIndex);
     Q_INVOKABLE void setLineText(int index, const QString &text);
     Q_INVOKABLE void commitLineText(int index, const QString &text);
-    Q_INVOKABLE void setLineSpeaker(int index, const QString &speakerId);
+    Q_INVOKABLE void setLineSpeaker(int index, const QString &speakerId, bool applyToAllOfSameSpeaker = false);
+    Q_INVOKABLE int lineCountForSpeaker(const QString &speakerId) const;
     Q_INVOKABLE void cycleLineSpeaker(int index);
     Q_INVOKABLE void setLinePause(int index, int pauseMs);
     Q_INVOKABLE void setLineRateOverride(int index, bool enabled, int rate);
@@ -369,10 +370,12 @@ public:
 
     // Script import / parsing
     Q_INVOKABLE QVariantMap parseScriptPreview(const QString &rawText, bool detectSpeakers,
-                                               const QString &fallbackSpeakerId = {}) const;
+                                               const QString &fallbackSpeakerId = {},
+                                               bool stripSymbols = true) const;
     Q_INVOKABLE void importScriptText(const QString &rawText, bool detectSpeakers,
                                       const QString &fallbackSpeakerId, bool replaceExisting,
-                                      bool randomizeVoices = false);
+                                      bool randomizeVoices = false,
+                                      bool stripSymbols = true);
     Q_INVOKABLE void importDocumentDialog();
     bool extractDocumentText(const QString &path, QString *textOut, QString *errorOut) const;
 
@@ -406,6 +409,7 @@ public:
     static QString formatPitch(int pitchHz);
     static QString clipCacheKey(const QString &text, const QString &voice, int rate, int pitch);
     static QString sanitizeFilePart(const QString &name);
+    static QString cleanScriptText(const QString &text);
     static QString buildFfmpegFilterScript(const QVector<int> &pauseMsPerClip, bool normalize);
     static QString applyPronunciations(const QString &text, const QVector<PronunciationRule> &rules);
     static QString formatSrtTimestamp(qint64 ms);
